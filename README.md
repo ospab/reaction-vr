@@ -22,10 +22,15 @@
 - Вибрация контроллера при попадании / бомбе, 3D-панорамирование звука.
 
 ## Запуск
-WebXR требует HTTPS (кроме `localhost`). Варианты:
-1. **GitHub Pages / любой статический хостинг** — залить содержимое папки как есть, открыть ссылку в браузере шлема и нажать «ВОЙТИ В VR».
-2. **Локально на ПК**: `python3 -m http.server 8080` и открыть `http://localhost:8080` (игра мышью).
-3. **Quest по USB**: `adb reverse tcp:8080 tcp:8080`, затем в браузере Quest открыть `http://localhost:8080`.
+WebXR требует HTTPS (кроме `localhost`).
+
+**На своём сервере (nginx + Let's Encrypt):**
+1. Скопируйте `deploy/nginx.conf` в `/etc/nginx/sites-available/reaction-vr`, замените `example.com` на свой домен (пути к сертификатам — стандартные для certbot), затем:
+   `sudo ln -s /etc/nginx/sites-available/reaction-vr /etc/nginx/sites-enabled/ && sudo nginx -t && sudo systemctl reload nginx`
+2. С компьютера: `./deploy/deploy.sh user@server` (rsync кладёт `index.html`, `js/`, `vendor/` в `/var/www/reaction-vr`). Можно и просто скопировать эти три пункта руками.
+3. На Quest 2: браузер → `https://ваш-домен/` → «ВОЙТИ В VR».
+
+**Без сервера:** `python3 -m http.server 8080` и `adb reverse tcp:8080 tcp:8080`, затем в браузере Quest `http://localhost:8080`.
 
 «Сборка» = эта папка целиком (статический сайт, сборщик не нужен): `index.html`, `js/`, `vendor/`.
 
