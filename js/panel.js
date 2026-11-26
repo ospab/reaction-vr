@@ -22,38 +22,25 @@ export function txt(c, s, x, y, size, color, align = 'center', weight = '700') {
 
 export function drawButton(c, b, hover) {
   c.save();
-  c.shadowColor = hover ? '#7dffb0' : '#19e3ff';
-  c.shadowBlur = hover ? 40 : 18;
-  const g = c.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
-  if (hover) { g.addColorStop(0, '#5dffa0'); g.addColorStop(1, '#10b86a'); }
-  else { g.addColorStop(0, '#2fd0ff'); g.addColorStop(1, '#1368e8'); }
-  c.fillStyle = g;
-  rrect(c, b.x, b.y, b.w, b.h, 26);
-  c.fill();
-  c.shadowBlur = 0;
-  c.lineWidth = 4;
-  c.strokeStyle = 'rgba(255,255,255,0.85)';
-  rrect(c, b.x, b.y, b.w, b.h, 26);
-  c.stroke();
-  txt(c, b.label, b.x + b.w / 2, b.y + b.h / 2 + 3, 56, '#fff');
+  c.fillStyle = 'rgba(0,0,0,0.45)';
+  c.fillRect(b.x + 8, b.y + 8, b.w, b.h);
+  c.fillStyle = hover ? '#d6402f' : '#e8a920';
+  c.fillRect(b.x, b.y, b.w, b.h);
+  c.lineWidth = 6;
+  c.strokeStyle = '#231f20';
+  c.strokeRect(b.x, b.y, b.w, b.h);
+  txt(c, b.label, b.x + b.w / 2, b.y + b.h / 2 + 3, 58, hover ? '#f1e6cf' : '#231f20', 'center', '900');
   c.restore();
 }
 
-export function drawBackground(c, W, H, accent = '#19e3ff') {
-  const g = c.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, 'rgba(10,14,48,0.93)');
-  g.addColorStop(1, 'rgba(32,10,62,0.93)');
-  c.fillStyle = g;
-  rrect(c, 6, 6, W - 12, H - 12, 40);
-  c.fill();
-  c.save();
-  c.shadowColor = accent;
-  c.shadowBlur = 24;
-  c.lineWidth = 5;
-  c.strokeStyle = accent;
-  rrect(c, 6, 6, W - 12, H - 12, 40);
-  c.stroke();
-  c.restore();
+export function drawBackground(c, W, H, border = '#231f20') {
+  c.fillStyle = 'rgba(0,0,0,0.45)';           // жёсткая смещённая тень, как у бумажной карточки
+  c.fillRect(22, 22, W - 18, H - 18);
+  c.fillStyle = '#f1e6cf';
+  c.fillRect(4, 4, W - 22, H - 22);
+  c.lineWidth = 8;
+  c.strokeStyle = border;
+  c.strokeRect(8, 8, W - 30, H - 30);
 }
 
 /**

@@ -3,23 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-  <meta name="theme-color" content="#04050e">
+  <meta name="theme-color" content="#1d1612">
   <title>Тест на реакцию — VR</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #04050e; overflow: hidden; font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #cfe0ff; }
+    html, body { margin: 0; height: 100%; background: #1d1612; overflow: hidden; font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #f1e6cf; }
     canvas { display: block; cursor: crosshair; touch-action: none; }
     #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; }
-    #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #04050e; font-size: 22px; letter-spacing: .1em; z-index: 5; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #1d1612; font-size: 20px; z-index: 5; }
     #ui { position: fixed; left: 0; right: 0; bottom: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
     #ui > * { pointer-events: auto; }
-    #vr-note { font-size: 13px; opacity: .75; text-shadow: 0 1px 3px #000; }
-    #hint { font-size: 13px; opacity: .6; text-shadow: 0 1px 3px #000; }
+    #vr-note, #hint { font-size: 13px; opacity: .7; text-shadow: 0 1px 2px #000; }
     .in-vr #ui { display: none; }
     #vr-slot button {
       position: static !important; display: block !important; width: auto !important; left: auto !important;
-      padding: 12px 26px !important; font: 700 16px "Segoe UI", Roboto, Arial, sans-serif !important; letter-spacing: .06em;
-      color: #fff !important; background: linear-gradient(#2fd0ff, #1368e8) !important; border: 2px solid rgba(255,255,255,.85) !important;
-      border-radius: 14px !important; box-shadow: 0 0 22px rgba(25,227,255,.55); opacity: 1 !important;
+      padding: 12px 28px !important; font: 900 16px "Segoe UI", Roboto, Arial, sans-serif !important;
+      color: #231f20 !important; background: #e8a920 !important; border: 3px solid #231f20 !important;
+      border-radius: 0 !important; box-shadow: 5px 5px 0 rgba(0,0,0,.5); opacity: 1 !important; cursor: pointer;
     }
   </style>
   <script type="importmap">
@@ -27,7 +26,7 @@
   </script>
 </head>
 <body>
-  <div id="loading">ЗАГРУЗКА…</div>
+  <div id="loading">Загрузка…</div>
   <div id="flash"></div>
   <div id="ui">
     <div id="vr-slot"></div>
