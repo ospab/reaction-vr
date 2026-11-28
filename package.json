@@ -1,0 +1,10 @@
+{
+  "name": "reaction-vr",
+  "version": "1.0.0",
+  "description": "Тест на реакцию — VR-игра на WebXR (Meta Quest и ПК без шлема)",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "npx --yes serve -l 8080 ."
+  }
+}
