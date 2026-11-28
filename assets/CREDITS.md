@@ -1,11 +1,29 @@
 # Сторонние ресурсы
 
+## Модели
+
 | Файл | Модель | Автор | Лицензия | Источник |
 |---|---|---|---|---|
 | `deagle.glb` | Rigged Desert Eagle | PuKkBuMXDD | Creative Commons Attribution (CC BY) | https://poly.pizza/m/e9k4dwOzCX |
+| `deagle_mag.glb` | Desert Eagle (используется только магазин) | AdamKokrito | Creative Commons Attribution (CC BY) | https://poly.pizza/m/5HnKjrbxUx |
 | `glock19.glb` | Rigged Glock 19 | PuKkBuMXDD | Creative Commons Attribution (CC BY) | https://poly.pizza/m/gDhOo5jkNX |
 
-Файлы моделей не изменялись. В игре посадка, масштаб, параметры материалов и анимации частей задаются кодом;
-отдельный магазин (в том числе для Desert Eagle) взят из модели Glock 19.
+Файлы моделей не изменялись. В игре посадка, масштаб, параметры материалов и анимации частей задаются кодом.
+Патроны и гильзы строятся кодом по размерам .50 AE и 9×19 (`js/cartridge.js`).
+
+## Звуки (`sounds/`, всё CC0)
+
+| Файлы | Набор | Автор | Источник |
+|---|---|---|---|
+| `shot_45_*`, `shot_9_*` | The Free Firearm Sound Library (записи 1911 .45 ACP и Walther PPQ 9 мм) | Ben Jaszczak, Brian Nelson, Kevin Heras, Matthew Nanney | https://opengameart.org/content/the-free-firearm-sound-library |
+| `mag_out`, `mag_in`, `slide_back`, `slide_fwd` | Handgun Reload Sound Effect | zer0_sol | https://opengameart.org/content/handgun-reload-sound-effect |
+| `lock`, `dry` | Gun Reload Sound Effects | BMacZero | https://opengameart.org/content/gun-reload-sound-effects |
+| `casing_*`, `plate_*`, `wood_*`, `dispense` | 100 CC0 metal and wood SFX | rubberduck | https://opengameart.org/content/100-cc0-metal-and-wood-sfx |
+| `bell*`, `gong`, `explosion`, `click`, `tick` | 100 CC0 SFX | rubberduck | https://opengameart.org/content/100-cc0-sfx |
+
+Записи выстрелов и перезарядки обрезаны, сведены в моно и нормализованы; выстрелы переведены в 48 кГц.
+Записи именно Desert Eagle в библиотеке нет: для него взят выстрел .45 ACP с пониженной скоростью.
+
+## Код
 
 `vendor/loaders/GLTFLoader.js` и `vendor/utils/BufferGeometryUtils.js` — из three.js r160 (лицензия — `vendor/THREE_LICENSE`).

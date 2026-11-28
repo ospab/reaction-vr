@@ -1,0 +1,72 @@
+import * as THREE from 'three';
+
+// Пистолетные патроны с настоящими размерами (мм): тела вращения по профилю гильзы и пули,
+// латунь и медная оболочка с отражениями. Ось патрона — +Y, середина патрона в начале координат.
+
+const CALIBRES = {
+  // .50 Action Express: гильза 32.6, длина патрона 40.9, проточка и уменьшенный фланец
+  '50ae': { rim: 6.5, groove: 5.7, base: 6.86, mouth: 6.65, caseLen: 32.6, bullet: 6.35, length: 40.9, meplat: 3.1 },
+  // 9×19 Parabellum
+  '9x19': { rim: 4.98, groove: 4.4, base: 4.96, mouth: 4.8, caseLen: 19.15, bullet: 4.5, length: 29.7, meplat: 1.2 },
+};
+
+const brass = new THREE.MeshStandardMaterial({ color: 0xd2a94f, metalness: 0.95, roughness: 0.28 });
+const copper = new THREE.MeshStandardMaterial({ color: 0xb8713f, metalness: 0.9, roughness: 0.33 });
+const primer = new THREE.MeshStandardMaterial({ color: 0xc4c2b8, metalness: 0.95, roughness: 0.35 });
+const soot = new THREE.MeshStandardMaterial({ color: 0x241c12, metalness: 0.4, roughness: 0.8, side: THREE.DoubleSide });
+
+/** Карта окружения для металла: светлый «потолок», тёплые стены тира и лампы. */
+export function useReflections(renderer) {
+  const room = new THREE.Scene();
+  room.background = new THREE.Color(0x4a3a2c);
+  const panel = (color, w, h, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
+    m.position.set(x, y, z);
+    m.lookAt(0, 0, 0);
+    room.add(m);
+  };
+  panel(0xfff2d8, 5, 5, 0, 6, 0);
+  panel(0xd9c9a5, 12, 3, 0, 1, -6);
+  panel(0xd9c9a5, 12, 3, 0, 1, 6);
+  panel(0xffe7b0, 1.5, 4, -6, 2, 0);
+  panel(0x2f5f52, 4, 4, 6, 0, 0);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const map = pmrem.fromScene(room, 0.04).texture;
+  pmrem.dispose();
+  for (const m of [brass, copper, primer, soot]) m.envMap = map;
+}
+
+const cache = new Map();
+const lathe = (points) => new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r / 1000, y / 1000)), 20);
+
+function geometries(name) {
+  if (cache.has(name)) return cache.get(name);
+  const c = CALIBRES[name];
+  const half = c.length / 2;
+  const at = (list) => list.map(([r, y]) => [r, y - half]);
+  const shell = lathe(at([
+    [0, 0], [c.rim - 0.4, 0], [c.rim, 0.35], [c.rim, 1.35], [c.groove, 1.65], [c.groove, 2.7],
+    [c.base, 3.5], [c.mouth, c.caseLen - 0.15], [c.mouth - 0.15, c.caseLen],
+  ]));
+  const nose = c.length - c.caseLen;
+  const slug = [[c.bullet, c.caseLen - 2], [c.bullet, c.caseLen + nose * 0.2]];
+  for (let i = 1; i <= 6; i++) { // оживальная головная часть
+    const k = i / 6;
+    slug.push([c.meplat + (c.bullet - c.meplat) * Math.sqrt(1 - k * k), c.caseLen + nose * (0.2 + 0.8 * k)]);
+  }
+  slug.push([0, c.length]);
+  const cap = new THREE.CircleGeometry(c.rim * 0.4 / 1000, 16).rotateX(Math.PI / 2).translate(0, -(half + 0.05) / 1000, 0);
+  const hole = new THREE.CircleGeometry((c.mouth - 0.35) / 1000, 20).rotateX(-Math.PI / 2).translate(0, (c.caseLen - half - 0.2) / 1000, 0);
+  const g = { shell, bullet: lathe(at(slug)), cap, hole };
+  cache.set(name, g);
+  return g;
+}
+
+/** live — патрон с пулей, иначе стреляная гильза. */
+export function buildCartridge(name, live) {
+  const g = geometries(name);
+  const out = new THREE.Group();
+  out.add(new THREE.Mesh(g.shell, brass), new THREE.Mesh(g.cap, primer));
+  out.add(live ? new THREE.Mesh(g.bullet, copper) : new THREE.Mesh(g.hole, soot));
+  return out;
+}

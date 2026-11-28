@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
+import { buildCartridge } from './cartridge.js';
 
 // Пистолеты из готовых glTF-моделей (авторы и лицензии — assets/CREDITS.md).
 // Система координат пистолета: ствол смотрит в -Z, вверх +Y, начало координат — контроллер.
@@ -14,13 +15,15 @@ export const GUNS = {
     id: 'deagle', name: 'DESERT EAGLE', url: 'assets/deagle.glb', capacity: 7,
     length: 0.27, bore: 1.05, front: 2.38, rear: -2.42, gripZ: -1.6, heel: [-1.2, -1.85],
     slide: 'gun_slider', trigger: 'trigger', hammer: 'rear_trigger', mag: null,
-    travel: 0.045, kickBack: 0.7, kickUp: 1.2, pitch: 1, magScale: 1.15,
+    travel: 0.045, kickBack: 0.7, kickUp: 1.2, shot: ['45', 0.85], calibre: '50ae',
+    // отдельный магазин — из другой модели Desert Eagle (в основной его нет)
+    magSource: { url: 'assets/deagle_mag.glb', node: 'Mag', yaw: Math.PI / 2, scale: 0.27 / 2.36 },
   },
   glock: {
     id: 'glock', name: 'GLOCK 19', url: 'assets/glock19.glb', capacity: 15,
     length: 0.187, bore: 2.6, front: 5.16, rear: -5.2, gripZ: -3.0, heel: [-3.4, -4.1],
     slide: 'slider', trigger: 'trigger', hammer: null, mag: 'gun_charger', still: 'lower_barrel',
-    travel: 0.032, kickBack: 0.45, kickUp: 0.65, pitch: 1.35, magScale: 1,
+    travel: 0.032, kickBack: 0.45, kickUp: 0.65, shot: ['9', 1], calibre: '9x19',
   },
 };
 
@@ -48,10 +51,9 @@ function placeModel(scene, spec) {
 }
 
 /** Самостоятельный магазин: начало координат — верх, тело уходит вниз по -Y. */
-function magazineTemplate(glockScene) {
-  const { art } = placeModel(glockScene.clone(true), GUNS.glock);
+function magazineTemplate(art, nodeName) {
   art.updateMatrixWorld(true);
-  const node = art.getObjectByName(GUNS.glock.mag);
+  const node = art.getObjectByName(nodeName);
   const body = node.clone(true);
   node.matrixWorld.decompose(body.position, body.quaternion, body.scale);
   const holder = new THREE.Group();
@@ -75,7 +77,9 @@ function magazineTemplate(glockScene) {
   holder.rotation.x = tilt;           // выпрямляем наклон рукояти
   const out = new THREE.Group();
   out.add(holder);
-  return { template: out, tilt };
+  holder.updateMatrixWorld(true);
+  const length = new THREE.Box3().setFromObject(holder).getSize(new THREE.Vector3()).y;
+  return { template: out, tilt, length };
 }
 
 /** Смещение узла вдоль направления пистолета, выраженное в координатах его родителя. */
@@ -97,17 +101,29 @@ function makeHinge(node) {
 
 export async function loadGunAssets() {
   const loader = new GLTFLoader();
-  const ids = Object.keys(GUNS);
-  const files = await Promise.all(ids.map((id) => loader.loadAsync(GUNS[id].url)));
-  const scenes = Object.fromEntries(ids.map((id, i) => [id, files[i].scene]));
-  return { scenes, mag: magazineTemplate(scenes.glock) };
+  const scenes = {}, mags = {};
+  await Promise.all(Object.values(GUNS).map(async (spec) => {
+    scenes[spec.id] = (await loader.loadAsync(spec.url)).scene;
+    const src = spec.magSource;
+    if (!src) {
+      mags[spec.id] = magazineTemplate(placeModel(scenes[spec.id].clone(true), spec).art, spec.mag);
+      return;
+    }
+    const art = new THREE.Group();
+    art.add((await loader.loadAsync(src.url)).scene);
+    art.rotation.y = src.yaw;
+    art.scale.setScalar(src.scale);
+    art.traverse((o) => { if (o.isMesh) { o.material.metalness = 0.25; o.material.roughness = 0.5; } });
+    mags[spec.id] = magazineTemplate(art, src.node);
+  }));
+  return { scenes, mags };
 }
 
 export class Pistol {
   constructor(sfx, assets, id) {
     this.sfx = sfx;
     this.spec = GUNS[id];
-    this.onEject = null;          // (worldPos, worldVel, live) — гильза / патрон
+    this.onEject = null;          // (worldPos, worldVel, live, worldQuat) — гильза / патрон
     this.onMagDrop = null;        // (worldPos, worldQuat, rounds) — выброшенный магазин
     const spec = this.spec;
 
@@ -132,9 +148,12 @@ export class Pistol {
 
     const artY = art.position.y, artZ = art.position.z;
     const heelY = artY + scale * spec.heel[0], heelZ = artZ - scale * spec.heel[1];
-    const { template, tilt } = assets.mag;
+    const { template, tilt, length } = assets.mags[id];
     this.magTemplate = template.clone(true);
-    this.magTemplate.scale.setScalar(spec.magScale);
+    const top = buildCartridge(spec.calibre, true);   // верхний патрон в губках
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = 0.002;
+    this.magTemplate.add(top);
     this.magTilt = -tilt;
     const down = new THREE.Vector3(0, -Math.cos(tilt), Math.sin(tilt));
 
@@ -149,17 +168,17 @@ export class Pistol {
       holder.add(inner);
       holder.rotation.x = this.magTilt;
       this.model.add(holder);
-      const length = 0.09;
-      const top = new THREE.Vector3(0, heelY, heelZ).addScaledVector(down, -length);
+      const seated = new THREE.Vector3(0, heelY, heelZ).addScaledVector(down, -length);
       this.showMag = (present, out) => {
         holder.visible = present && out > 0.002; // вставленный магазин скрыт рукоятью
-        holder.position.copy(top).addScaledVector(down, out);
+        holder.position.copy(seated).addScaledVector(down, out);
       };
     }
 
     const anchor = (x, y, z) => { const o = new THREE.Object3D(); o.position.set(x, y, z); this.model.add(o); return o; };
     this.muzzle = anchor(0, BORE_Y, artZ - scale * spec.front - 0.002);
     this.eject = anchor(0.018, BORE_Y + 0.012, 0.0);
+    this.slideGrip = anchor(0, BORE_Y + 0.01, artZ - scale * spec.rear - 0.04); // за что берутся рукой
     this.well = anchor(0, heelY, heelZ);
 
     // индикатор патронов — табличка сбоку от затвора, видна стрелку
@@ -199,13 +218,15 @@ export class Pistol {
       slideZ: 0, slideTarget: 0, slideSpeed: 1, queue: [],
       trigger: 0, triggerTarget: 0,
       recoilPos: 0, recoilVel: 0, recoilRot: 0, recoilRotVel: 0,
-      magInsertT: 1, pendingChamber: 0, dryT: 0, flashT: 0, hammer: 0, displayDirty: true,
+      magInsertT: 1, dryT: 0, flashT: 0, hammer: 0, displayDirty: true,
+      manual: null,              // затвор в свободной руке: { base, pulled }
     });
     this.flash.visible = false;
   }
 
   // ------------------------------------------------------------ вспомогательное
   newMagazine() { return this.magTemplate.clone(true); }
+  newCartridge(live) { return buildCartridge(this.spec.calibre, live); }
   setHand(hand) { this.displayMesh.position.x = hand === 'left' ? 0.044 : -0.044; }
   wellWorld(out) { return this.well.getWorldPosition(out); }
   get total() { return (this.mag || 0) + this.chamber; }
@@ -215,7 +236,8 @@ export class Pistol {
     this.root.updateMatrixWorld(true);
     const p = this.eject.getWorldPosition(new THREE.Vector3());
     const q = this.model.getWorldQuaternion(new THREE.Quaternion());
-    this.onEject(p, velocity.applyQuaternion(q), live);
+    const lie = new THREE.Quaternion().setFromAxisAngle(X_AXIS, -Math.PI / 2); // вдоль ствола
+    this.onEject(p, velocity.applyQuaternion(q), live, q.clone().multiply(lie));
   }
 
   // ------------------------------------------------------------ действия
@@ -225,7 +247,7 @@ export class Pistol {
     if (!down) { this.triggerHeld = false; return null; }
     if (this.triggerHeld) return null; // полуавтомат: один выстрел на нажатие
     this.triggerHeld = true;
-    if (this.queue.length) return null; // затвор в движении
+    if (this.queue.length || this.manual) return null; // затвор в движении или в руке
     return this.shoot();
   }
 
@@ -239,7 +261,7 @@ export class Pistol {
     this.chamber = 0;
     this.shots++;
     this.cocked = false;
-    this.sfx.gunshot(this.spec.pitch);
+    this.sfx.gunshot(...this.spec.shot);
     this.recoilVel += 1.6; this.recoilRotVel += 9.0;
     this.flashT = 0.05;
     this._eject(new THREE.Vector3(1.8 + Math.random() * 0.8, 1.3 + Math.random() * 0.6, 0.5 + Math.random() * 0.5), false);
@@ -263,7 +285,7 @@ export class Pistol {
 
   /** Передёрнуть затвор / снять с задержки. */
   rack() {
-    if (this.queue.length) return false;
+    if (this.queue.length || this.manual) return false;
     if (this.locked) {
       // с пустым магазином затвор просто отпускается, с полным — досылает патрон
       this.queue = [{ target: 0, speed: this.mag > 0 ? 0.9 : 0.5, then: () => {
@@ -273,14 +295,53 @@ export class Pistol {
       // отвод назад: выброс патрона из патронника, затем подача нового
       this.sfx.slideBack();
       this.queue = [{ target: this.spec.travel, speed: 0.55, then: () => {
-        if (this.chamber) this._eject(new THREE.Vector3(1.2, 1.0, 0.4), true);
-        this.chamber = 0; this.cocked = true; this.displayDirty = true;
+        this._extract();
         if (this.mag === 0) { this.locked = true; this.sfx.lockBack(); } // пустой магазин держит затвор
         else this.queue.push({ target: 0, speed: 0.9, then: () => { this.feed(); this.sfx.slideFwd(); } });
       } }];
     }
     this._advance();
     return true;
+  }
+
+  /** Извлекает патрон из патронника (затвор дошёл до заднего положения). */
+  _extract() {
+    if (this.chamber) this._eject(new THREE.Vector3(1.2, 1.0, 0.4), true);
+    this.chamber = 0; this.cocked = true; this.displayDirty = true;
+  }
+
+  // ---------- затвор рукой ----------
+  grabSlide() {
+    if (this.queue.length || this.manual) return false;
+    this.manual = { base: this.slideZ, pulled: false };
+    return true;
+  }
+
+  /** @param back смещение руки назад от точки хвата, м. @returns true в момент полного отвода */
+  pullSlide(back) {
+    const m = this.manual;
+    if (!m) return false;
+    const travel = this.spec.travel;
+    this.slideZ = Math.min(travel, Math.max(0, m.base + back));
+    if (m.pulled || back < travel * 0.75) return false;
+    m.pulled = true;
+    this.slideZ = travel;
+    this.sfx.slideBack();
+    this._extract();
+    return true;
+  }
+
+  /** Отпустить затвор: после полного отвода он идёт вперёд и досылает патрон. */
+  releaseSlide() {
+    const m = this.manual;
+    if (!m) return;
+    this.manual = null;
+    if (this.locked && !m.pulled) return; // не дотянули — остаётся на задержке
+    if (m.pulled && this.mag === 0) { this.locked = true; this.slideZ = this.spec.travel; this.sfx.lockBack(); return; }
+    const feed = m.pulled;
+    if (feed) this.locked = false;
+    this.queue = [{ target: 0, speed: 0.9, then: () => { if (feed) { this.feed(); this.sfx.slideFwd(); } } }];
+    this._advance();
   }
 
   _advance() {
@@ -293,7 +354,6 @@ export class Pistol {
     if (this.mag === null) return null;
     const rounds = this.mag;
     this.mag = null;
-    this.pendingChamber = 0;
     this.magInsertT = 1;
     this.sfx.magOut();
     if (this.onMagDrop) {
@@ -313,29 +373,23 @@ export class Pistol {
     this.magInsertT = 0;
     this.sfx.magIn();
     this.displayDirty = true;
-    // затвор на задержке — после вставки автоматически дослать патрон
-    if (this.locked) this.pendingChamber = 0.4;
   }
 
   // ------------------------------------------------------------ обновление
   update(dt) {
-    // затвор
-    const diff = this.slideTarget - this.slideZ;
-    const step = this.slideSpeed * dt;
-    if (Math.abs(diff) <= step) {
-      this.slideZ = this.slideTarget;
-      const s = this.queue.shift();
-      if (s && s.then) s.then();
-      if (this.queue.length) this._advance();
-    } else this.slideZ += Math.sign(diff) * step;
-    if (!this.queue.length) this.slideTarget = this.locked ? this.spec.travel : 0;
-    this.moveSlide(this.slideZ);
-
-    // автодосыл после вставки магазина
-    if (this.pendingChamber > 0) {
-      this.pendingChamber -= dt;
-      if (this.pendingChamber <= 0 && this.locked) this.rack();
+    // затвор (пока он в руке, положение задаёт pullSlide)
+    if (!this.manual) {
+      if (!this.queue.length) this.slideTarget = this.locked ? this.spec.travel : 0;
+      const diff = this.slideTarget - this.slideZ;
+      const step = (this.queue.length ? this.slideSpeed : 1) * dt;
+      if (Math.abs(diff) <= step) {
+        this.slideZ = this.slideTarget;
+        const s = this.queue.shift();
+        if (s && s.then) s.then();
+        if (this.queue.length) this._advance();
+      } else this.slideZ += Math.sign(diff) * step;
     }
+    this.moveSlide(this.slideZ);
     if (this.dryT > 0) {
       this.dryT -= dt;
       if (this.dryT <= 0 && this.chamber === 0) this.cocked = this.locked;
