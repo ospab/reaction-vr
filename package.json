@@ -1,7 +1,7 @@
 {
   "name": "reaction-vr",
   "version": "1.0.0",
-  "description": "Тест на реакцию — VR-игра на WebXR (Meta Quest и ПК без шлема)",
+  "description": "VR аим-тренер на WebXR (Meta Quest)",
   "private": true,
   "license": "MIT",
   "scripts": {

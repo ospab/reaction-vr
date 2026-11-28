@@ -5,12 +5,6 @@ export class Sfx {
     this.ctx = null;
     this.master = null;
     this.noiseBuf = null;
-    this.music = false;
-    this.bpm = 110;
-    this.step = 0;
-    this.nextT = 0;
-    this.kicks = [];
-    this.beatQueue = [];
   }
 
   /** Вызывать из обработчика пользовательского жеста (клик / курок / старт VR). */
@@ -85,6 +79,36 @@ export class Sfx {
     src.stop(t + dur + 0.05);
   }
 
+  // ---------- звуки пистолета ----------
+
+  /** pitch > 1 — калибр поменьше: звонче и тише. */
+  gunshot(pitch = 1) {
+    const v = 1 / Math.sqrt(pitch);
+    this.noise({ dur: 0.07, vol: 0.9 * v, type: 'highpass', freq: 900 * pitch });
+    this.noise({ dur: 0.45 / pitch, vol: 0.75 * v, type: 'lowpass', freq: 3200 * pitch, freq2: 120 * pitch });
+    this.tone({ f: 190 * pitch, f2: 34 * pitch, dur: 0.28 / pitch, type: 'sawtooth', vol: 0.5 * v, attack: 0.001 });
+    this.noise({ dur: 0.5, vol: 0.12 * v, type: 'bandpass', freq: 700, freq2: 250, delay: 0.09 }); // эхо тира
+  }
+
+  /** Металлический щелчок: короткий шум + звон. */
+  _clack(freq, vol, delay = 0) {
+    this.noise({ dur: 0.035, vol, type: 'bandpass', freq, delay });
+    this.tone({ f: freq * 0.6, f2: freq * 0.35, dur: 0.04, type: 'square', vol: vol * 0.25, delay });
+  }
+
+  dryfire() { this._clack(3200, 0.25); }
+  slideBack() { this.noise({ dur: 0.08, vol: 0.18, type: 'bandpass', freq: 1500, freq2: 2600 }); this._clack(1800, 0.3, 0.07); }
+  slideFwd() { this._clack(2300, 0.4); this._clack(1200, 0.3, 0.018); }
+  lockBack() { this._clack(1500, 0.45); this._clack(3600, 0.2, 0.025); }
+  magOut() { this._clack(1100, 0.3); this.noise({ dur: 0.12, vol: 0.1, type: 'bandpass', freq: 900, freq2: 400, delay: 0.02 }); }
+  magIn() { this.noise({ dur: 0.1, vol: 0.12, type: 'bandpass', freq: 600, freq2: 1300 }); this._clack(900, 0.45, 0.13); this._clack(2600, 0.25, 0.15); }
+  casing(pan = 0) {
+    [0, 0.07].forEach((delay, i) => this.tone({ f: 4200 + Math.random() * 900, dur: 0.08, type: 'sine', vol: 0.05 / (i + 1), delay, pan }));
+  }
+  dispense(pan = 0) { this.noise({ dur: 0.16, vol: 0.16, type: 'bandpass', freq: 500, freq2: 1600, pan }); this._clack(1400, 0.2, 0.17); }
+  ding(pan = 0) { this.tone({ f: 1760, dur: 0.35, type: 'sine', vol: 0.14, delay: 0.18, pan }); }
+  hitMarker(pan = 0) { this.tone({ f: 2100, f2: 1500, dur: 0.05, type: 'square', vol: 0.1, pan }); }
+
   // ---------- игровые звуки ----------
 
   hit(combo, pan = 0) {
@@ -140,84 +164,5 @@ export class Sfx {
   fanfare(big) {
     const notes = big ? [523, 659, 784, 1047, 1319] : [523, 659, 784];
     notes.forEach((f, i) => this.tone({ f, dur: 0.4, type: 'triangle', vol: 0.2, delay: 0.1 + i * 0.12 }));
-  }
-
-  // ---------- звуки ближнего боя ----------
-
-  /** Удар молотком: глухой «тум» + щелчок. */
-  thud(pan = 0) {
-    this.tone({ f: 130, f2: 55, dur: 0.18, type: 'sine', vol: 0.5, pan });
-    this.noise({ dur: 0.06, vol: 0.25, type: 'bandpass', freq: 1800, pan });
-  }
-
-  whoosh(k = 0.5) {
-    this.noise({ dur: 0.18, vol: 0.05 + 0.1 * k, type: 'bandpass', freq: 500, freq2: 2200 });
-  }
-
-  /** Слабое касание — не засчитано. */
-  tock() { this.tone({ f: 260, f2: 200, dur: 0.06, type: 'triangle', vol: 0.1 }); }
-
-  deflect(pan = 0) {
-    this.noise({ dur: 0.08, vol: 0.25, type: 'bandpass', freq: 2500, pan });
-    this.tone({ f: 620, f2: 280, dur: 0.14, type: 'square', vol: 0.1, pan });
-  }
-
-  // ---------- фоновый пульс, ускоряется вместе с игрой ----------
-
-  startMusic() {
-    if (!this.ctx) return;
-    this.music = true;
-    this.step = 0;
-    this.kicks.length = 0;
-    this.beatQueue.length = 0;
-    this.bpm = 108;
-    this.nextT = this.ctx.currentTime + 0.1;
-  }
-
-  stopMusic() { this.music = false; this.beatQueue.length = 0; }
-
-  /** Сколько долей музыки наступило с прошлого вызова (спавн мишеней привязан к ритму). */
-  consumeBeats() {
-    const c = this.ctx;
-    if (!c || !this.music) return 0;
-    let n = 0;
-    while (this.beatQueue.length && this.beatQueue[0] <= c.currentTime) { this.beatQueue.shift(); n++; }
-    return n;
-  }
-
-  update(progress) {
-    const c = this.ctx;
-    if (!c || !this.music) return;
-    this.bpm = 108 + progress * 48;
-    const stepDur = 60 / this.bpm / 2;
-    if (this.nextT < c.currentTime) this.nextT = c.currentTime + 0.02;
-    while (this.nextT < c.currentTime + 0.12) {
-      this._step(this.step, this.nextT);
-      this.step++;
-      this.nextT += stepDur;
-    }
-  }
-
-  /** 0..1 — «удар» последней доли, для визуальной пульсации сцены. */
-  pulse() {
-    const c = this.ctx;
-    if (!c || !this.music) return 0;
-    const now = c.currentTime;
-    while (this.kicks.length > 1 && this.kicks[1] <= now) this.kicks.shift();
-    if (!this.kicks.length || this.kicks[0] > now) return 0;
-    return Math.exp(-(now - this.kicks[0]) * 7);
-  }
-
-  _step(i, t) {
-    const d = t - this.ctx.currentTime;
-    if (i % 2 === 0) {
-      this.tone({ f: 150, f2: 42, dur: 0.16, type: 'sine', vol: 0.3, delay: d });
-      this.kicks.push(t);
-      this.beatQueue.push(t);
-    } else {
-      this.noise({ dur: 0.04, vol: 0.05, type: 'highpass', freq: 7500, delay: d });
-      const bass = [55, 55, 65.4, 49][Math.floor(i / 8) % 4];
-      this.tone({ f: bass * 2, dur: 0.14, type: 'sawtooth', vol: 0.06, delay: d });
-    }
   }
 }

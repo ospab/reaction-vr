@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { VRButton } from '../vendor/VRButton.js';
 import { Sfx } from './audio.js';
-import { Panel, rrect, txt, drawButton, drawBackground, FONT } from './panel.js';
+import { GUNS, Pistol, loadGunAssets } from './pistol.js';
+import { Panel, txt, drawButton, drawBackground, FONT } from './panel.js';
 
 // ============================================================ настройки
 // Игра только для VR. Режим ?debug включает управление мышью — он нужен
@@ -10,29 +11,24 @@ const DEBUG = new URLSearchParams(location.search).has('debug');
 
 const GAME_TIME = 30;
 const COUNTDOWN = 3;
+const LIVES = 3;
 const EYE_DEFAULT = 1.6;
-const BEST_KEY = 'reaction-vr-best';
+const BEST_KEY = 'reaction-aim-best';   // + режим и оружие
 const HAND_KEY = 'reaction-vr-hand';
+const GUN_KEY = 'reaction-aim-gun';
+const MODES = { timed: 'НА ВРЕМЯ · 30 С', endless: 'БЕСКОНЕЧНЫЙ' };
 
 const INK = '#231f20', PAPER = '#f1e6cf', RED = '#d6402f', MUSTARD = '#e8a920', MUTED = '#6b6152';
 const COL = { good: 0xd6402f, gold: 0xe8a920, bomb: 0x555050 };
 
-// геометрия боя (локальные координаты контента: игрок в (0, eyeY, 0), вперёд = -Z)
-const SPAWN_Z = -6.7;       // «окна» тира
-const STRIKE_Z = -0.6;      // плоскость, в которую летят мишени
-const REACH_Z = -1.4;       // с этого места мишень достижима рукой — отсюда считается реакция
-const SWING_MIN = 1.2;      // м/с — слабое касание молотком не засчитывается
-const LANES = [-2, -1, 0, 1, 2];
-const LANE_END = 0.36;      // боковой шаг на плоскости удара, м
-const LANE_START = 0.62;    // боковой шаг «окон», м
-const ROW_END = [-0.55, -0.3, -0.04]; // высота удара относительно глаз
-
-const MALLET_TIP = new THREE.Vector3(0, 0, -0.33), MALLET_R = 0.1;
-const GLOVE_C = new THREE.Vector3(0, 0, -0.1), GLOVE_R = 0.14;
+const GRAB_R = 0.16;        // зона хвата магазина у автомата, м
+const INSERT_R = 0.16;      // насколько близко к рукояти отпустить магазин, м
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const rand = (a, b) => a + Math.random() * (b - a);
+const read = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const write = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } };
 
 // ============================================================ renderer / scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -53,13 +49,13 @@ const key = new THREE.DirectionalLight(0xfff2dd, 0.7);
 key.position.set(1.5, 4, 3);
 scene.add(key);
 
-// Всё, что привязано к игроку (меню, окна тира, мишени), живёт в `content`:
+// Всё, что привязано к игроку (меню, стол, мишени), живёт в `content`:
 // группа ставится в позицию головы и разворачивается по взгляду перед стартом.
 const content = new THREE.Group();
 scene.add(content);
 
 // ---------- окружение: небольшой тир с деревянным полом ----------
-const ROOM_R = 11;
+const ROOM_R = 15;
 
 function wallTexture() {
   const c = document.createElement('canvas');
@@ -74,20 +70,20 @@ function wallTexture() {
   g.strokeStyle = 'rgba(0,0,0,0.28)'; g.lineWidth = 3;
   for (let x = 0; x < 256; x += 64) g.strokeRect(x + 8, 172, 48, 70);
   const t = new THREE.CanvasTexture(c);
-  t.wrapS = THREE.RepeatWrapping; t.repeat.set(8, 1);
+  t.wrapS = THREE.RepeatWrapping; t.repeat.set(11, 1);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 const wall = new THREE.Mesh(
-  new THREE.CylinderGeometry(ROOM_R, ROOM_R, 5, 40, 1, true),
+  new THREE.CylinderGeometry(ROOM_R, ROOM_R, 6, 48, 1, true),
   new THREE.MeshBasicMaterial({ map: wallTexture(), side: THREE.BackSide, color: 0xd8d0c0 })
 );
-wall.position.y = 2.5;
+wall.position.y = 3;
 scene.add(wall);
 
 const ceiling = new THREE.Mesh(new THREE.CircleGeometry(ROOM_R, 40), new THREE.MeshBasicMaterial({ color: 0x2b2018 }));
 ceiling.rotation.x = Math.PI / 2;
-ceiling.position.y = 5;
+ceiling.position.y = 6;
 scene.add(ceiling);
 
 const floor = new THREE.Mesh(new THREE.CircleGeometry(ROOM_R, 48), new THREE.MeshBasicMaterial({ color: 0x5a4130 }));
@@ -120,7 +116,7 @@ scene.add(floor);
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 + 0.3;
     const grp = new THREE.Group();
-    grp.position.set(Math.sin(a) * 5.5, 3.9, -Math.cos(a) * 5.5);
+    grp.position.set(Math.sin(a) * 7.5, 4.9, -Math.cos(a) * 7.5);
     const shade = new THREE.Mesh(shadeGeo, shadeMat);
     const bulb = new THREE.Mesh(bulbGeo, bulbMat); bulb.position.y = -0.12;
     const cord = new THREE.Mesh(cordGeo, cordMat); cord.position.y = 0.78;
@@ -129,66 +125,40 @@ scene.add(floor);
   }
 }
 
-// ---------- стена тира с «окнами», откуда вылетают мишени ----------
-const holes = []; // [lane][row] -> меш окна
-{
-  const board = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.0, 0.25), new THREE.MeshLambertMaterial({ color: 0x2f6f62 }));
-  board.position.set(0, 1.5, SPAWN_Z - 0.2);
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.14, 0.3), new THREE.MeshLambertMaterial({ color: 0xe8a920 }));
-  trim.position.set(0, 3.07, SPAWN_Z - 0.2);
-  const base = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.5, 0.5), new THREE.MeshLambertMaterial({ color: 0x6b4a30 }));
-  base.position.set(0, 0.25, SPAWN_Z - 0.1);
-  content.add(board, trim, base);
-
-  const hg = new THREE.CircleGeometry(0.24, 28);
-  const rg = new THREE.RingGeometry(0.24, 0.29, 28);
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0xf1e6cf });
-  LANES.forEach((l, i) => {
-    holes[i] = [];
-    [0.95, 1.5, 2.05].forEach((y, r) => {
-      const m = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({ color: 0x0c0907 }));
-      m.position.set(l * LANE_START, y, SPAWN_Z - 0.07);
-      const ring = new THREE.Mesh(rg, ringMat);
-      ring.position.copy(m.position);
-      content.add(m, ring);
-      m.userData.flash = 0;
-      holes[i][r] = m;
-    });
-  });
-
-  const c = document.createElement('canvas');
-  c.width = 1024; c.height = 160;
-  const g = c.getContext('2d');
-  g.fillStyle = '#f1e6cf'; g.fillRect(0, 0, 1024, 160);
-  g.strokeStyle = '#231f20'; g.lineWidth = 10; g.strokeRect(5, 5, 1014, 150);
-  g.fillStyle = '#231f20'; g.font = `900 110px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('РЕАКЦИЯ', 512, 86);
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.375), new THREE.MeshBasicMaterial({ map: tex }));
-  sign.position.set(0, 3.55, SPAWN_Z - 0.2);
-  content.add(sign);
-}
-
 // ============================================================ звук / состояние
 const sfx = new Sfx();
 
 let state = 'menu'; // menu | countdown | playing | ending | results
+let mode = 'timed';
 let clockT = 0;
 let eyeY = EYE_DEFAULT;
-let dominant = 'right';
-try { const v = localStorage.getItem(HAND_KEY); if (v === 'left' || v === 'right') dominant = v; } catch (e) { /* ignore */ }
+let dominant = read(HAND_KEY) === 'left' ? 'left' : 'right';
+let gunId = GUNS[read(GUN_KEY)] ? read(GUN_KEY) : 'deagle';
+const freeSign = () => (dominant === 'right' ? -1 : 1); // сторона свободной руки
 
 const game = {
-  timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0,
-  countdown: COUNTDOWN, lastCount: -1, endTimer: 0, flash: 0,
-  best: 0, newRecord: false, beatIdx: 0, fallbackBeat: 0, lastLane: 0,
+  timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0, lives: LIVES,
+  countdown: COUNTDOWN, lastCount: -1, endTimer: 0, flash: 0, spawnT: 0,
+  newRecord: false, endReason: 'time',
 };
-const stats = { hits: 0, golds: 0, deflects: 0, bombs: 0, expired: 0, maxCombo: 0, rtSum: 0, rtN: 0 };
-try { game.best = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch (e) { /* ignore */ }
+const emptyStats = () => ({ shots: 0, hits: 0, golds: 0, bulls: 0, bombs: 0, expired: 0, maxCombo: 0, rtSum: 0, rtN: 0, reloads: 0 });
+const stats = emptyStats();
+const bestKey = (m) => `${BEST_KEY}-${m}-${gunId}`;
+const bestOf = (m) => parseInt(read(bestKey(m)) || '0', 10) || 0;
 
 const multOf = (combo) => Math.min(3, 1 + 0.5 * Math.floor(combo / 5));
-const difficulty = () => clamp(game.elapsed / GAME_TIME, 0, 1);
-const bpmNow = () => 108 + difficulty() * 48;
+const difficulty = () => (mode === 'timed' ? clamp(game.elapsed / GAME_TIME, 0, 1) : 1 - Math.exp(-game.elapsed / 40));
+
+// ---------- пистолеты ----------
+let assets;
+try {
+  assets = await loadGunAssets();
+} catch (e) {
+  document.getElementById('loading').textContent = 'Не удалось загрузить модели пистолетов. Обновите страницу.';
+  throw e;
+}
+const guns = Object.fromEntries(Object.keys(GUNS).map((id) => [id, new Pistol(sfx, assets, id)]));
+let gun = guns[gunId];
 
 // ============================================================ мишени
 function discTexture(kind) {
@@ -197,12 +167,16 @@ function discTexture(kind) {
   const g = c.getContext('2d');
   const disc = (r, col) => { g.fillStyle = col; g.beginPath(); g.arc(128, 128, r, 0, Math.PI * 2); g.fill(); };
   if (kind === 'good') {
-    disc(127, INK); disc(118, PAPER); disc(100, RED); disc(74, PAPER); disc(50, RED); disc(24, PAPER); disc(12, INK);
-  } else {
+    disc(127, INK); disc(118, PAPER); disc(100, RED); disc(74, PAPER); disc(50, RED); disc(32, PAPER); disc(12, INK);
+  } else if (kind === 'gold') {
     disc(127, INK); disc(118, MUSTARD); disc(96, PAPER); disc(74, MUSTARD);
     g.fillStyle = INK; g.beginPath();
     for (let i = 0; i < 10; i++) { const r = i % 2 ? 22 : 50, a = -Math.PI / 2 + i * Math.PI / 5; g.lineTo(128 + Math.cos(a) * r, 128 + Math.sin(a) * r); }
     g.closePath(); g.fill();
+  } else { // бомба: тёмный диск с крестом «не стрелять»
+    disc(127, PAPER); disc(116, INK);
+    g.strokeStyle = RED; g.lineWidth = 30; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(76, 76); g.lineTo(180, 180); g.moveTo(180, 76); g.lineTo(76, 180); g.stroke();
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
@@ -211,65 +185,71 @@ function discTexture(kind) {
 }
 
 const geoDisc = new THREE.CircleGeometry(1, 40);
-const geoBall = new THREE.SphereGeometry(1, 20, 14);
-const geoNeck = new THREE.CylinderGeometry(0.22, 0.28, 0.3, 10);
-const geoFuse = new THREE.CylinderGeometry(0.05, 0.05, 0.5, 6);
+const geoPost = new THREE.CylinderGeometry(0.025, 0.025, 1, 6).translate(0, 0.5, 0);
+const geoFoot = new THREE.CylinderGeometry(0.16, 0.18, 0.05, 12);
+const geoFuse = new THREE.CylinderGeometry(0.07, 0.07, 0.4, 6);
 const geoSpark = new THREE.SphereGeometry(0.13, 8, 6);
-const matDisc = {
-  good: new THREE.MeshBasicMaterial({ map: discTexture('good'), transparent: true }),
-  gold: new THREE.MeshBasicMaterial({ map: discTexture('gold'), transparent: true }),
-};
+const matDisc = Object.fromEntries(['good', 'gold', 'bomb'].map((k) =>
+  [k, new THREE.MeshBasicMaterial({ map: discTexture(k), transparent: true, side: THREE.DoubleSide })]));
 const matShadow = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false });
-const matBall = new THREE.MeshLambertMaterial({ color: 0x1e1b1c });
-const matShine = new THREE.MeshBasicMaterial({ color: 0x77706a });
+const matPost = new THREE.MeshLambertMaterial({ color: 0x6b4a30 });
 const matFuse = new THREE.MeshBasicMaterial({ color: 0xb08a55 });
 const matSpark = new THREE.MeshBasicMaterial({ color: 0xff9a2a });
 
 const targets = [];
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpM = new THREE.Matrix4();
-const headW = new THREE.Vector3();
 
 const easeOutBack = (x) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
 
 class Target {
-  /** S — точка старта (локально), V — скорость (м/с), летит по прямой сквозь плоскость удара. */
-  constructor(type, S, V, radius) {
+  /** Положение задаётся относительно игрока: дальность, угол в сторону (az) и по высоте (el). */
+  constructor(type, opts) {
     this.type = type;
-    this.S = S; this.V = V;
-    this.radius = radius;
-    this.hitR = radius * (type === 'bomb' ? 1.0 : 1.25);
+    this.swayAmp = 0; this.swaySpeed = 0;
+    Object.assign(this, opts); // dist, az, el, radius, life
     this.age = 0;
-    this.state = 'fly'; // fly | away (отбитая бомба)
-    this.awayV = null; this.awayT = 0;
-    this.seed = Math.random() * 6;
-    this.touchCool = 0;
-    this.localPos = S.clone();
+    this.fall = -1; // >= 0 — мишень сбита и опрокидывается
+    this.phase = Math.random() * 6;
+    this.localPos = new THREE.Vector3();
     this.worldPos = new THREE.Vector3();
 
     this.group = new THREE.Group();
     this.body = new THREE.Group();
+    const shadow = new THREE.Mesh(geoDisc, matShadow); shadow.position.set(0.07, -0.07, -0.03);
+    this.body.add(shadow, new THREE.Mesh(geoDisc, matDisc[type]));
     if (type === 'bomb') {
-      const ball = new THREE.Mesh(geoBall, matBall); ball.scale.setScalar(0.9);
-      const shine = new THREE.Mesh(geoBall, matShine); shine.scale.setScalar(0.18); shine.position.set(-0.3, 0.32, 0.72);
-      const neck = new THREE.Mesh(geoNeck, matBall); neck.position.y = 0.9;
-      const fuse = new THREE.Mesh(geoFuse, matFuse); fuse.position.set(0.12, 1.2, 0); fuse.rotation.z = -0.5;
-      this.spark = new THREE.Mesh(geoSpark, matSpark); this.spark.position.set(0.26, 1.45, 0);
-      this.body.add(ball, shine, neck, fuse, this.spark);
-    } else {
-      const sh = new THREE.Mesh(geoDisc, matShadow); sh.position.set(0.07, -0.07, -0.03);
-      this.body.add(sh, new THREE.Mesh(geoDisc, matDisc[type]));
+      const fuse = new THREE.Mesh(geoFuse, matFuse); fuse.position.set(0.12, 1.15, 0); fuse.rotation.z = -0.4;
+      this.spark = new THREE.Mesh(geoSpark, matSpark); this.spark.position.set(0.22, 1.35, 0);
+      this.body.add(fuse, this.spark);
     }
     this.group.add(this.body);
-    content.add(this.group);
-    this.sync();
+    this.post = new THREE.Mesh(geoPost, matPost);
+    this.foot = new THREE.Mesh(geoFoot, matPost);
+    content.add(this.group, this.post, this.foot);
+    this.update(0);
   }
 
-  sync() {
+  update(dt) {
+    this.age += dt;
+    const a = this.az + Math.sin(this.age * this.swaySpeed + this.phase) * this.swayAmp * Math.min(1, this.age);
+    const x = Math.sin(a) * this.dist, z = -Math.cos(a) * this.dist;
+    const y = Math.max(0.45, eyeY + Math.tan(this.el) * this.dist);
+    this.localPos.set(x, y, z);
     this.group.position.copy(this.localPos);
+    this.group.rotation.y = Math.atan2(-x, -z);
+    const pop = this.age < 0.18 ? easeOutBack(this.age / 0.18) : 1;
+    this.group.scale.setScalar(this.radius * Math.max(0.01, pop));
+    if (this.fall >= 0) { this.fall += dt; this.body.rotation.x = -Math.min(1.45, this.fall * 7); }
+    else if (this.type === 'gold') this.body.rotation.z = this.age * 2;
+    if (this.spark) this.spark.scale.setScalar(0.8 + 0.5 * Math.abs(Math.sin(clockT * 22 + this.phase)));
+    const postZ = z - 0.04 * Math.cos(a);
+    this.post.position.set(x, 0, postZ);
+    this.post.scale.set(1, Math.max(0.05, y - this.radius * 0.9), 1);
+    this.foot.position.set(x, 0.025, postZ);
     this.worldPos.copy(this.localPos).applyMatrix4(content.matrixWorld);
   }
 
-  dispose() { content.remove(this.group); }
+  dispose() { content.remove(this.group, this.post, this.foot); }
 }
 
 function removeTarget(t) {
@@ -280,74 +260,49 @@ function removeTarget(t) {
 
 function clearTargets(withBurst) {
   for (const t of [...targets]) {
-    if (withBurst) burst(t.worldPos, COL[t.type], 8, 1.2);
+    if (withBurst && t.fall < 0) burst(t.worldPos, COL[t.type], 8, 1.2);
     removeTarget(t);
   }
 }
 
-/** type: good | gold | bomb; lane -2..2, row 0..2. Время полёта кратно долям музыки — попадания ложатся в ритм. */
-function spawnTarget(type, lane, row) {
+/** type: good | gold | bomb. Чем выше сложность, тем дальше, мельче, короче и подвижнее. */
+function spawnTarget(type, overrides) {
   const d = difficulty();
-  const beats = d < 0.35 ? 4 : d < 0.7 ? 3.5 : 3;
-  const T = beats * 60 / bpmNow();
-  const radius = type === 'gold' ? lerp(0.15, 0.12, d) : lerp(0.17, 0.13, d);
-
-  const li = LANES.indexOf(lane);
-  const S = new THREE.Vector3(lane * LANE_START, lerp(0.95, 2.05, row / 2), SPAWN_Z);
-  const E = new THREE.Vector3(lane * LANE_END, eyeY + ROW_END[row], STRIKE_Z);
-  if (type === 'bomb') { // бомбы летят в голову: отбить ладонью или увернуться
-    headLocal();
-    E.set(tmpHead.x + rand(-0.1, 0.1), tmpHead.y + rand(-0.12, 0.04), tmpHead.z);
+  const angle = THREE.MathUtils.degToRad(lerp(2.2, 1.15, d) * (type === 'gold' ? 0.65 : 1)); // угловой радиус
+  let spot = null;
+  for (let i = 0; i < 12; i++) { // не ставим мишени друг на друга
+    spot = {
+      dist: rand(4, lerp(8, 13, d)),
+      az: rand(-1, 1) * THREE.MathUtils.degToRad(lerp(24, 40, d)),
+      el: THREE.MathUtils.degToRad(rand(-8, 7)),
+    };
+    if (targets.every((t) => Math.hypot(t.az - spot.az, t.el - spot.el) > angle * 2 + 0.07)) break;
   }
-  const V = E.clone().sub(S).divideScalar(T);
-  targets.push(new Target(type, S, V, radius));
-  const hole = holes[li][row];
-  hole.userData.flash = 0.18;
-  game.lastLane = lane;
+  const moving = d > 0.35 && Math.random() < (d - 0.2) * 0.7;
+  const t = new Target(type, {
+    ...spot,
+    radius: spot.dist * Math.tan(angle),
+    life: lerp(3.4, 1.9, d) * (type === 'gold' ? 0.75 : 1),
+    swayAmp: moving ? rand(0.05, 0.13) : 0,
+    swaySpeed: moving ? rand(1, 2.2) : 0,
+    ...overrides,
+  });
+  targets.push(t);
+  return t;
 }
 
-const tmpHead = new THREE.Vector3();
-function headLocal() {
-  camera.getWorldPosition(tmpHead);
-  content.worldToLocal(tmpHead);
-  return tmpHead;
-}
-
-function pickLane(avoidNear) {
-  for (let i = 0; i < 10; i++) {
-    const l = LANES[Math.floor(Math.random() * LANES.length)];
-    if (!avoidNear || Math.abs(l - game.lastLane) >= 1) return l;
-  }
-  return 0;
-}
-
-/** Одна доля музыки → решаем, что выпустить (волна из 1–2 объектов). */
-function onBeat() {
+function spawnStep(dt) {
   if (DEBUG && window.__noSpawn) return; // только для автотеста
-  game.beatIdx++;
-  if (game.beatIdx < 2) return;
   const d = difficulty();
-  if (Math.random() > lerp(0.55, 0.95, d)) return;
-
-  const gloveSide = dominant === 'right' ? -1 : 1; // золото — на сторону свободной руки
+  const live = targets.filter((t) => t.fall < 0).length;
+  game.spawnT -= dt;
+  if (live === 0) game.spawnT = Math.min(game.spawnT, 0.25);
+  if (game.spawnT > 0 || live >= 1 + Math.floor(d * 2.5)) return;
+  game.spawnT = lerp(1.1, 0.55, d);
   const bombP = game.elapsed > 4 ? lerp(0.1, 0.2, d) : 0;
   const goldP = game.elapsed > 2 ? 0.1 : 0;
   const roll = Math.random();
-  const row = Math.floor(Math.random() * 3);
-
-  if (roll < bombP) {
-    spawnTarget('bomb', pickLane(true), row);
-  } else if (roll < bombP + goldP) {
-    spawnTarget('gold', gloveSide * (1 + Math.floor(Math.random() * 2)), row);
-  } else {
-    const lane = pickLane(true);
-    spawnTarget('good', lane, row);
-    // двойная волна: вторая рука работает одновременно
-    if (d > 0.3 && Math.random() < 0.15 + 0.25 * d) {
-      const l2 = lane > 0 ? -1 - Math.floor(Math.random() * 2) : 1 + Math.floor(Math.random() * 2);
-      spawnTarget(Math.random() < 0.6 ? 'gold' : 'good', l2 === 0 ? 2 : l2, (row + 1 + Math.floor(Math.random() * 2)) % 3);
-    }
-  }
+  spawnTarget(roll < bombP ? 'bomb' : roll < bombP + goldP ? 'gold' : 'good');
 }
 
 // ============================================================ эффекты
@@ -399,6 +354,8 @@ function popup(localPos, text, color = PAPER, size = 0.28) {
   const g = c.getContext('2d');
   g.font = `900 96px ${FONT}`;
   g.textAlign = 'center'; g.textBaseline = 'middle';
+  const fit = Math.min(1, 480 / g.measureText(text).width);
+  g.font = `900 ${Math.round(96 * fit)}px ${FONT}`;
   g.lineWidth = 16; g.strokeStyle = INK; g.lineJoin = 'round';
   g.strokeText(text, 256, 84);
   g.fillStyle = color;
@@ -426,133 +383,355 @@ function updatePopups(dt) {
   }
 }
 
+// ============================================================ стол: автомат магазинов и кнопка «СТОП»
+const table = new THREE.Group();
+const vendor = new THREE.Group();
+const stopSign = new THREE.Group();
+const STOP_R = 0.075;
+const vend = { state: 'ready', t: 0, mag: null };
+let vendRing;
+{
+  const wood = new THREE.MeshLambertMaterial({ color: 0x6b4a30 });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x231f20 });
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.04, 0.32), wood);
+  top.position.y = -0.02;
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1, 0.08).translate(0, -0.5, 0), dark);
+  leg.position.set(0, -0.04, -0.08);
+  table.add(top, leg);
+  table.userData.leg = leg;
+
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.11, 0.14), new THREE.MeshLambertMaterial({ color: 0xd6402f }));
+  box.position.y = 0.055;
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.016, 0.15), new THREE.MeshLambertMaterial({ color: 0xf1e6cf }));
+  lid.position.y = 0.118;
+  const slot = new THREE.Mesh(new THREE.PlaneGeometry(0.045, 0.075).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x0c0907 }));
+  slot.position.y = 0.1265;
+  vendRing = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.004, 6, 32).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x231f20 }));
+  vendRing.position.y = 0.128;
+  vendor.add(box, lid, slot, vendRing);
+
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = INK; g.beginPath(); g.arc(128, 128, 127, 0, Math.PI * 2); g.fill();
+  g.fillStyle = RED; g.beginPath(); g.arc(128, 128, 114, 0, Math.PI * 2); g.fill();
+  g.fillStyle = PAPER; g.font = `900 72px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('СТОП', 128, 134);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(STOP_R, 32), new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }));
+  disc.position.y = 0.15;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.09, 8), dark);
+  stem.position.y = 0.045;
+  stopSign.add(disc, stem);
+  stopSign.userData.disc = disc;
+}
+table.add(vendor, stopSign);
+content.add(table);
+
+const MAG_SHOW = 0.1; // на сколько готовый магазин выступает из щели
+
+/** Ставит в автомат новый магазин текущего пистолета. */
+function loadVendor(instant) {
+  if (vend.mag) vendor.remove(vend.mag);
+  vend.mag = gun.newMagazine();
+  vendor.add(vend.mag);
+  vend.state = instant ? 'ready' : 'rise';
+  vend.t = instant ? 1 : 0;
+  vend.mag.position.set(0, 0.12 + MAG_SHOW * vend.t, 0);
+}
+
+function updateVendor(dt) {
+  if (vend.state === 'wait') {
+    vend.t -= dt;
+    if (vend.t <= 0) { loadVendor(false); sfx.dispense(freeSign() * 0.5); sfx.ding(freeSign() * 0.5); }
+  } else if (vend.state === 'rise') {
+    vend.t = Math.min(1, vend.t + dt / 0.25);
+    vend.mag.position.y = 0.12 + MAG_SHOW * easeOutBack(vend.t);
+    if (vend.t >= 1) vend.state = 'ready';
+  }
+}
+
+const grabPoint = new THREE.Vector3(), handPoint = new THREE.Vector3();
+function nearVendor(c) {
+  if (vend.state !== 'ready') return false;
+  vend.mag.updateWorldMatrix(true, false);
+  grabPoint.set(0, -0.045, 0).applyMatrix4(vend.mag.matrixWorld);
+  c.updateMatrixWorld(true);
+  return handPoint.setFromMatrixPosition(c.matrixWorld).distanceTo(grabPoint) < GRAB_R;
+}
+
+// ============================================================ мелочь с физикой: гильзы и магазины
+const debris = [];
+const casingGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 0.026, 8);
+const brassMat = new THREE.MeshLambertMaterial({ color: 0xc9a13c });
+const bulletGeo = new THREE.ConeGeometry(0.0062, 0.016, 8).translate(0, 0.021, 0);
+const bulletMat = new THREE.MeshLambertMaterial({ color: 0xa8603a });
+
+function dropObject(obj, pos, vel, { floorY = 0.008, sound = false } = {}) {
+  obj.position.copy(pos);
+  scene.add(obj);
+  const spin = new THREE.Vector3(rand(-9, 9), rand(-9, 9), rand(-9, 9));
+  if (floorY > 0.02) spin.multiplyScalar(0.2); // магазин крутится медленнее гильзы
+  debris.push({ obj, vel: vel.clone(), spin, floorY, sound, age: 0, rest: 0 });
+  if (debris.length > 24) scene.remove(debris.shift().obj);
+}
+
+function clearDebris() { while (debris.length) scene.remove(debris.pop().obj); }
+
+function updateDebris(dt) {
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const d = debris[i], o = d.obj;
+    d.age += dt;
+    if (d.rest === 0) {
+      d.vel.y -= 9.8 * dt;
+      o.position.addScaledVector(d.vel, dt);
+      o.rotation.x += d.spin.x * dt; o.rotation.y += d.spin.y * dt; o.rotation.z += d.spin.z * dt;
+      if (o.position.y < d.floorY) {
+        o.position.y = d.floorY;
+        if (d.sound) { sfx.casing(clamp(o.position.x, -1, 1)); d.sound = false; }
+        if (Math.abs(d.vel.y) < 0.6) d.rest = d.age;
+        d.vel.y *= -0.35; d.vel.x *= 0.55; d.vel.z *= 0.55; d.spin.multiplyScalar(0.5);
+      }
+    }
+    if (d.age > 3) { scene.remove(o); debris.splice(i, 1); }
+  }
+}
+
+for (const g of Object.values(guns)) {
+  g.onEject = (pos, vel, live) => {
+    const casing = new THREE.Mesh(casingGeo, brassMat);
+    if (live) casing.add(new THREE.Mesh(bulletGeo, bulletMat));
+    casing.rotation.z = Math.PI / 2;
+    dropObject(casing, pos, vel, { sound: true });
+  };
+  g.onMagDrop = (pos, quat) => {
+    const m = g.newMagazine();
+    m.quaternion.copy(quat);
+    dropObject(m, pos, new THREE.Vector3(0, -0.4, 0), { floorY: 0.05 });
+  };
+}
+
+// ============================================================ трассеры и следы пуль
+const tracerGeo = new THREE.CylinderGeometry(0.004, 0.004, 1, 5).rotateX(-Math.PI / 2).translate(0, 0, -0.5);
+const tracers = Array.from({ length: 4 }, () => {
+  const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: 0xffe7b0, transparent: true, opacity: 0.7, depthWrite: false }));
+  m.visible = false; m.userData.t = 0; scene.add(m);
+  return m;
+});
+let tracerHead = 0;
+const FWD = new THREE.Vector3(0, 0, -1);
+
+function tracer(from, to) {
+  const m = tracers[tracerHead++ % tracers.length];
+  tmpV.copy(to).sub(from);
+  const len = tmpV.length();
+  m.position.copy(from);
+  m.quaternion.setFromUnitVectors(FWD, tmpV.normalize());
+  m.scale.set(1, 1, len);
+  m.visible = true; m.userData.t = 0.06;
+}
+
+const decalGeo = new THREE.CircleGeometry(0.045, 10);
+const decalMat = new THREE.MeshBasicMaterial({ color: 0x140d09, side: THREE.DoubleSide });
+const decals = Array.from({ length: 24 }, () => { const m = new THREE.Mesh(decalGeo, decalMat); m.visible = false; scene.add(m); return m; });
+let decalHead = 0;
+const clearDecals = () => { for (const m of decals) m.visible = false; };
+
+/** Куда пуля попадёт в зале (пол или круглая стена); ставит след и возвращает точку. */
+function hitRoom(ray) {
+  const o = ray.origin, d = ray.direction;
+  const R = ROOM_R - 0.07;
+  const a = d.x * d.x + d.z * d.z;
+  let t = 60, normal = null;
+  if (a > 1e-6) {
+    const b = o.x * d.x + o.z * d.z, c = o.x * o.x + o.z * o.z - R * R;
+    const disc = b * b - a * c;
+    if (disc > 0) {
+      t = (-b + Math.sqrt(disc)) / a;
+      normal = new THREE.Vector3(-(o.x + d.x * t), 0, -(o.z + d.z * t)).normalize();
+    }
+  }
+  if (d.y < -1e-4) {
+    const tf = (0.006 - o.y) / d.y;
+    if (tf > 0 && tf < t) { t = tf; normal = new THREE.Vector3(0, 1, 0); }
+  }
+  const point = ray.at(t, new THREE.Vector3());
+  if (normal && point.y < 6) {
+    const m = decals[decalHead++ % decals.length];
+    m.position.copy(point);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+    m.visible = true;
+  }
+  return point;
+}
+
+function updateTracers(dt) {
+  for (const m of tracers) if (m.visible) { m.userData.t -= dt; if (m.userData.t <= 0) m.visible = false; }
+}
+
 // ============================================================ UI-панели
 function ratingOf(s) {
-  if (s < 1200) return 'Новичок';
-  if (s < 3000) return 'Стрелок';
-  if (s < 6000) return 'Мастер реакции';
+  if (s < 1500) return 'Новичок';
+  if (s < 4000) return 'Стрелок';
+  if (s < 8000) return 'Снайпер';
   return 'Легенда';
 }
 
 function drawDiscIcon(c, x, y, r, kind) {
-  if (kind === 'bomb') {
-    c.fillStyle = INK; c.beginPath(); c.arc(x, y + 4, r * 0.85, 0, Math.PI * 2); c.fill();
-    c.fillRect(x - 6, y - r * 0.95, 12, 12);
-    c.strokeStyle = '#b08a55'; c.lineWidth = 4; c.beginPath(); c.moveTo(x, y - r * 0.95); c.lineTo(x + 10, y - r * 1.25); c.stroke();
-    c.fillStyle = '#ff9a2a'; c.beginPath(); c.arc(x + 12, y - r * 1.3, 5, 0, Math.PI * 2); c.fill();
-    return;
-  }
-  const rings = kind === 'gold' ? [INK, MUSTARD, PAPER, MUSTARD, INK] : [INK, PAPER, RED, PAPER, RED, INK];
-  rings.forEach((col, i) => { c.fillStyle = col; c.beginPath(); c.arc(x, y, r * (1 - i / rings.length), 0, Math.PI * 2); c.fill(); });
+  c.drawImage(matDisc[kind].map.image, x - r, y - r, r * 2, r * 2);
 }
 
 function setDominant(h) {
   dominant = h;
-  try { localStorage.setItem(HAND_KEY, h); } catch (e) { /* ignore */ }
+  write(HAND_KEY, h);
+  layout();
   menuPanel.redraw();
+}
+
+function setGun(id) {
+  gun.root.removeFromParent();
+  gunId = id;
+  gun = guns[id];
+  gun.reset();
+  write(GUN_KEY, id);
+  loadVendor(true);
+  menuPanel.redraw();
+}
+
+const buttonLetters = () => (dominant === 'right' ? { rack: 'A', drop: 'B' } : { rack: 'X', drop: 'Y' });
+
+function addButton(c, P, b) {
+  P.buttons.push(b);
+  drawButton(c, b, P.hoverId === b.id);
 }
 
 const menuPanel = new Panel(2.4, 1.5, 512, (c, P) => {
   const W = P.W;
   drawBackground(c, W, P.H);
-  txt(c, 'РЕАКЦИЯ', 70, 100, 100, INK, 'left', '900');
-  c.save(); c.translate(W - 190, 92); c.rotate(-0.1);
-  c.strokeStyle = RED; c.lineWidth = 6; c.strokeRect(-95, -42, 190, 84);
-  txt(c, '30 СЕК', 0, 2, 50, RED, 'center', '900');
+  txt(c, 'АИМ-ТРЕНЕР', 70, 90, 84, INK, 'left', '900');
+  c.save(); c.translate(W - 190, 88); c.rotate(-0.1);
+  c.strokeStyle = RED; c.lineWidth = 6; c.strokeRect(-95, -40, 190, 80);
+  txt(c, 'VR-ТИР', 0, 2, 42, RED, 'center', '900');
   c.restore();
-  txt(c, 'Мишени летят на тебя — бей, лови, отбивай.', 72, 168, 30, MUTED, 'left', '500');
-  c.fillStyle = INK; c.fillRect(70, 196, W - 158, 5);
+  c.fillStyle = INK; c.fillRect(70, 148, W - 158, 5);
 
   const rows = [
-    ['good', 'Мишень', 'бей молотком: 100 очков'],
-    ['gold', 'Золото', 'лови свободной рукой: 300'],
-    ['bomb', 'Бомба', 'отбей ладонью или увернись'],
+    ['good', 'Мишень', '100 очков, яблочко и скорость — бонус'],
+    ['gold', 'Золото', 'маленькая и быстрая: +250'],
+    ['bomb', 'Бомба', 'не стрелять: −150'],
   ];
   rows.forEach(([kind, a, b], i) => {
-    const y = 255 + i * 62;
-    drawDiscIcon(c, 105, y, 25, kind);
-    txt(c, a, 165, y, 38, INK, 'left', '900');
-    c.font = `900 38px ${FONT}`;
-    const w = c.measureText(a).width;
-    txt(c, b, 165 + w + 20, y, 34, INK, 'left', '400');
+    const y = 195 + i * 52;
+    drawDiscIcon(c, 100, y, 22, kind);
+    txt(c, a, 145, y, 32, INK, 'left', '900');
+    c.font = `900 32px ${FONT}`;
+    txt(c, b, 145 + c.measureText(a).width + 18, y, 28, INK, 'left', '400');
   });
-  txt(c, 'Слабое касание не считается — бей с замахом. Бомба −150, пропуск −20.', 72, 425, 23, MUTED, 'left', '500');
-  txt(c, 'Серия попаданий умножает очки до ×3.', 72, 452, 23, MUTED, 'left', '500');
+  const k = buttonLetters();
+  txt(c, `Курок — огонь · ${k.rack} — затвор · ${k.drop} — сбросить магазин`, 72, 358, 27, INK, 'left', '700');
+  txt(c, 'Свободной рукой возьми магазин из автомата и отпусти у рукояти.', 72, 396, 24, MUTED, 'left', '500');
 
-  txt(c, 'Молоток в руке:', 72, 515, 34, INK, 'left', '900');
-  [['handL', 'left', 'ЛЕВОЙ', 450], ['handR', 'right', 'ПРАВОЙ', 730]].forEach(([id, hand, label, x]) => {
-    const b = { id, x, y: 478, w: 240, h: 72, label, toggle: true, selected: dominant === hand, onClick: () => setDominant(hand) };
-    P.buttons.push(b);
-    drawButton(c, b, P.hoverId === id);
+  const row = (y, label, items) => {
+    txt(c, label, 72, y + 31, 32, INK, 'left', '900');
+    items.forEach(([id, text, selected, onClick], i) => addButton(c, P, { id, x: 390 + i * 380, y, w: 350, h: 62, label: text, font: 32, toggle: true, selected, onClick }));
+  };
+  row(430, 'Пистолет в руке:', [
+    ['handL', 'ЛЕВОЙ', dominant === 'left', () => setDominant('left')],
+    ['handR', 'ПРАВОЙ', dominant === 'right', () => setDominant('right')],
+  ]);
+  row(515, 'Оружие:', Object.values(GUNS).map((g) => [g.id, `${g.name} · ${g.capacity}`, gunId === g.id, () => setGun(g.id)]));
+
+  [['timed', 72], ['endless', 640]].forEach(([m, x]) => {
+    addButton(c, P, { id: m, x, y: 605, w: 500, h: 88, label: MODES[m], font: 40, onClick: () => startRun(m) });
+    txt(c, `Рекорд: ${bestOf(m)}`, x + 250, 724, 26, INK, 'center', '700');
   });
-
-  const b = { id: 'start', x: 72, y: 582, w: 420, h: 105, label: 'СТАРТ', onClick: startCountdown };
-  P.buttons.push(b);
-  drawButton(c, b, P.hoverId === 'start');
-  txt(c, `Рекорд: ${game.best}`, W - 90, 600, 40, INK, 'right', '900');
-  txt(c, 'Стойте на месте — камера не двигается.', W - 90, 648, 24, MUTED, 'right', '500');
 });
 
 const resultPanel = new Panel(2.4, 1.5, 512, (c, P) => {
   const W = P.W;
   drawBackground(c, W, P.H);
-  txt(c, 'ВРЕМЯ ВЫШЛО', 70, 90, 70, INK, 'left', '900');
-  c.fillStyle = INK; c.fillRect(70, 140, W - 158, 5);
+  const title = { time: 'ВРЕМЯ ВЫШЛО', lives: 'ЖИЗНИ КОНЧИЛИСЬ', stop: 'СТРЕЛЬБА ОКОНЧЕНА' }[game.endReason];
+  txt(c, title, 70, 78, 62, INK, 'left', '900');
+  txt(c, `${MODES[mode]} · ${GUNS[gunId].name}`, 72, 128, 24, MUTED, 'left', '700');
+  c.fillStyle = INK; c.fillRect(70, 152, W - 158, 5);
 
-  txt(c, 'очки', 74, 200, 28, MUTED, 'left', '500');
-  txt(c, String(game.score), 66, 300, 170, INK, 'left', '900');
-  c.save(); c.translate(250, 410); c.rotate(-0.05);
+  txt(c, 'очки', 74, 205, 28, MUTED, 'left', '500');
+  txt(c, String(game.score), 66, 300, 160, INK, 'left', '900');
+  c.save(); c.translate(280, 420); c.rotate(-0.05);
   const stamp = game.newRecord ? 'НОВЫЙ РЕКОРД' : ratingOf(game.score).toUpperCase();
   c.font = `900 40px ${FONT}`;
   const sw = c.measureText(stamp).width + 40;
   c.strokeStyle = RED; c.lineWidth = 5; c.strokeRect(-sw / 2, -34, sw, 68);
   txt(c, stamp, 0, 2, 40, RED, 'center', '900');
   c.restore();
-  txt(c, `Рекорд: ${game.best}`, 74, 480, 28, MUTED, 'left', '500');
+  txt(c, `Рекорд: ${bestOf(mode)}`, 74, 500, 28, MUTED, 'left', '500');
 
-  const avg = stats.rtN ? Math.round((stats.rtSum / stats.rtN) * 1000) : 0;
+  const hit = stats.hits + stats.golds;
   const rows = [
-    ['Мишеней сбито', `${stats.hits}`], ['Золота поймано', `${stats.golds}`], ['Бомб отбито', `${stats.deflects}`],
-    ['Бомб задело', `${stats.bombs}`], ['Пропущено', `${stats.expired}`], ['Лучшая серия', `${stats.maxCombo}`],
-    ['Средняя реакция', stats.rtN ? `${avg} мс` : '—'],
+    ['Попаданий', `${hit}`],
+    ['Точность', stats.shots ? `${Math.round((hit / stats.shots) * 100)} %` : '—'],
+    ['В яблочко', `${stats.bulls}`],
+    ['Выстрелов', `${stats.shots}`],
+    ['Средняя реакция', stats.rtN ? `${Math.round((stats.rtSum / stats.rtN) * 1000)} мс` : '—'],
+    ['Лучшая серия', `${stats.maxCombo}`],
+    ['Перезарядок', `${stats.reloads}`],
   ];
   rows.forEach(([l, v], i) => {
-    const y = 185 + i * 56;
+    const y = 196 + i * 55;
     txt(c, l, 700, y, 30, INK, 'left', '400');
     txt(c, v, W - 90, y, 34, INK, 'right', '900');
-    c.fillStyle = 'rgba(35,31,32,0.35)'; c.fillRect(700, y + 28, W - 90 - 700, 2);
+    c.fillStyle = 'rgba(35,31,32,0.35)'; c.fillRect(700, y + 27, W - 90 - 700, 2);
   });
 
-  const m = { id: 'menu', x: 72, y: 590, w: 300, h: 105, label: 'МЕНЮ', onClick: showMenu };
-  const b = { id: 'restart', x: W - 90 - 420, y: 590, w: 420, h: 105, label: 'РЕСТАРТ', onClick: startCountdown };
-  P.buttons.push(m, b);
-  drawButton(c, m, P.hoverId === 'menu');
-  drawButton(c, b, P.hoverId === 'restart');
+  addButton(c, P, { id: 'menu', x: 72, y: 600, w: 300, h: 100, label: 'МЕНЮ', onClick: showMenu });
+  addButton(c, P, { id: 'restart', x: W - 90 - 420, y: 600, w: 420, h: 100, label: 'РЕСТАРТ', onClick: () => startRun(mode) });
 });
 
-const hudPanel = new Panel(2.2, 0.55, 512, (c, P) => {
+function reloadHint() {
+  const k = buttonLetters();
+  if (gun.mag === null) return heldBy ? 'ОТПУСТИ МАГАЗИН У РУКОЯТИ' : 'ВОЗЬМИ МАГАЗИН ИЗ АВТОМАТА';
+  if (gun.total === 0) return `ПУСТО — СБРОСЬ МАГАЗИН: ${k.drop}`;
+  if (gun.chamber === 0 && !gun.queue.length && gun.pendingChamber <= 0) return `ДОШЛИ ПАТРОН: ${k.rack}`;
+  return '';
+}
+
+const hudPanel = new Panel(2.4, 0.62, 512, (c, P) => {
   const W = P.W, H = P.H;
-  const danger = game.timeLeft <= 5 && state === 'playing';
+  const danger = mode === 'timed' && game.timeLeft <= 5 && state === 'playing';
   drawBackground(c, W, H, game.flash > 0.01 ? RED : INK);
-  const secs = Math.max(0, game.timeLeft);
-  txt(c, 'ВРЕМЯ', W * 0.14, 60, 24, MUTED, 'center', '700');
-  txt(c, secs.toFixed(1), W * 0.14, 118, 70, danger ? RED : INK, 'center', '900');
-  txt(c, 'ОЧКИ', W * 0.5, 60, 24, MUTED, 'center', '700');
-  txt(c, String(Math.round(game.shownScore)), W * 0.5, 118, 78, INK, 'center', '900');
+  const col = (i) => W * (0.13 + i * 0.245);
+  const head = (i, s) => txt(c, s, col(i), 56, 24, MUTED, 'center', '700');
+  if (mode === 'timed') {
+    head(0, 'ВРЕМЯ');
+    txt(c, Math.max(0, game.timeLeft).toFixed(1), col(0), 122, 70, danger ? RED : INK, 'center', '900');
+  } else {
+    head(0, 'ЖИЗНИ');
+    for (let i = 0; i < LIVES; i++) {
+      c.fillStyle = i < game.lives ? RED : 'rgba(35,31,32,0.2)';
+      c.beginPath(); c.arc(col(0) + (i - 1) * 62, 120, 24, 0, Math.PI * 2); c.fill();
+    }
+  }
+  head(1, 'ОЧКИ');
+  txt(c, String(Math.round(game.shownScore)), col(1), 122, 74, INK, 'center', '900');
   const m = multOf(game.combo);
-  txt(c, 'СЕРИЯ', W * 0.86, 60, 24, MUTED, 'center', '700');
-  txt(c, game.combo > 0 ? `${game.combo} ×${m % 1 ? m.toFixed(1) : m}` : '—', W * 0.86, 118, 56, game.combo >= 5 ? RED : INK, 'center', '900');
-  const bw = W - 120, bx = 60, by = H - 62;
-  c.fillStyle = 'rgba(35,31,32,0.2)'; c.fillRect(bx, by, bw, 14);
-  const k = clamp(secs / GAME_TIME, 0, 1);
-  c.fillStyle = danger ? RED : INK; c.fillRect(bx, by, bw * k, 14);
+  head(2, 'СЕРИЯ');
+  txt(c, game.combo > 0 ? `${game.combo} ×${m % 1 ? m.toFixed(1) : m}` : '—', col(2), 122, 56, game.combo >= 5 ? RED : INK, 'center', '900');
+  head(3, 'ПАТРОНЫ');
+  txt(c, gun.ammoText, col(3), 122, 70, gun.total <= 2 ? RED : INK, 'center', '900');
+
+  const hint = reloadHint();
+  if (hint) txt(c, hint, W / 2, H - 75, 40, RED, 'center', '900');
+  else if (mode === 'timed') {
+    const bw = W - 120;
+    c.fillStyle = 'rgba(35,31,32,0.2)'; c.fillRect(60, H - 82, bw, 14);
+    c.fillStyle = danger ? RED : INK; c.fillRect(60, H - 82, bw * clamp(game.timeLeft / GAME_TIME, 0, 1), 14);
+  } else txt(c, 'Выстрели в «СТОП» на столе, чтобы закончить', W / 2, H - 75, 28, MUTED, 'center', '500');
 });
 
 const bigText = { text: '', color: PAPER };
 const bigPanel = new Panel(1.8, 0.9, 400, (c, P) => {
   const s = bigText.text;
   if (!s) return;
-  const size = s.length > 2 ? 150 : 300;
+  const size = s.length > 6 ? 100 : s.length > 2 ? 150 : 300;
   c.font = `900 ${size}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
   c.lineJoin = 'round'; c.lineWidth = 26; c.strokeStyle = INK;
   c.strokeText(s, P.W / 2, P.H / 2);
@@ -566,63 +745,42 @@ hudPanel.mesh.visible = bigPanel.mesh.visible = resultPanel.mesh.visible = false
 function layout() {
   menuPanel.mesh.position.set(0, eyeY, -2.0);
   resultPanel.mesh.position.set(0, eyeY, -2.0);
-  hudPanel.mesh.position.set(0, Math.min(eyeY + 0.85, 2.7), -3.4);
+  hudPanel.mesh.position.set(0, eyeY + 0.9, -3.4);
   bigPanel.mesh.position.set(0, eyeY + 0.1, -2.3);
+  const tableY = Math.max(0.35, eyeY - 0.62);
+  table.position.set(0, tableY, -0.55);
+  table.userData.leg.scale.y = tableY - 0.04;
+  vendor.position.set(freeSign() * 0.32, 0, 0.03);
+  stopSign.position.set(-freeSign() * 0.4, 0, -0.08);
   content.updateMatrixWorld(true);
 }
 
-// ============================================================ руки: молоток и ладонь
+// ============================================================ руки: пистолет и свободная рука
 const raycaster = new THREE.Raycaster();
 raycaster.far = 40;
 const rcMouse = new THREE.Raycaster();
 const mouse = { ndc: new THREE.Vector2(), inside: false };
 
-const woodMat = new THREE.MeshLambertMaterial({ color: 0x8a6240 });
-const malletHeadMat = new THREE.MeshLambertMaterial({ color: 0xd6402f });
-const bandMat = new THREE.MeshLambertMaterial({ color: 0x231f20 });
-const gloveMat = new THREE.MeshLambertMaterial({ color: 0xe8a920 });
-const greyMat = new THREE.MeshLambertMaterial({ color: 0x4a4440 });
+const skinMat = new THREE.MeshLambertMaterial({ color: 0xe8a920 });
+function buildHand() {
+  const g = new THREE.Group();
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.008, 8, 24), skinMat);
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.01, 10, 8), skinMat);
+  g.add(ring, dot);
+  return g;
+}
 
-function buildMallet() {
-  const g = new THREE.Group();
-  const h = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.016, 0.36, 10).rotateX(Math.PI / 2), woodMat);
-  h.position.z = -0.12;
-  const head = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.17, 18).rotateZ(Math.PI / 2), malletHeadMat);
-  head.position.z = -0.33;
-  for (const sx of [-0.075, 0.075]) {
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.053, 0.053, 0.02, 18).rotateZ(Math.PI / 2), bandMat);
-    band.position.set(sx, 0, -0.33);
-    g.add(band);
-  }
-  g.add(h, head);
-  return g;
-}
-function buildGlove() {
-  const g = new THREE.Group();
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.02, 28).rotateX(Math.PI / 2), gloveMat);
-  disc.position.z = -0.1;
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.012, 6, 28), bandMat);
-  rim.position.z = -0.1;
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.14, 8).rotateX(Math.PI / 2), greyMat);
-  grip.position.z = -0.02;
-  g.add(disc, rim, grip);
-  return g;
-}
+let heldBy = null; // { c, mesh, input } — магазин в свободной руке
 
 const controllers = [0, 1].map((i) => {
   const c = renderer.xr.getController(i);
-  const u = c.userData = {
-    index: i, hand: i === 0 ? 'left' : 'right', connected: false, input: null,
-    prevTip: new THREE.Vector3(), tip: new THREE.Vector3(), hasPrev: false, role: null,
-    speeds: [0, 0, 0], peak: 0, whooshCool: 0, debugPose: null,
-  };
-  const beamGeo = new THREE.CylinderGeometry(0.0035, 0.0035, 1, 6);
+  const u = c.userData = { hand: i === 0 ? 'left' : 'right', connected: false, input: null, prev: [], debugPose: null };
+  const beamGeo = new THREE.CylinderGeometry(0.0025, 0.0025, 1, 6);
   beamGeo.rotateX(-Math.PI / 2); beamGeo.translate(0, 0, -0.5);
   u.beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: 0xf1e6cf, transparent: true, opacity: 0.5, depthWrite: false }));
   u.beam.scale.z = 4;
-  u.mallet = buildMallet();
-  u.glove = buildGlove();
-  c.add(u.beam, u.mallet, u.glove);
+  u.glove = buildHand();
+  c.add(u.beam, u.glove);
   c.visible = false;
 
   u.reticle = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), new THREE.MeshBasicMaterial({ color: 0xe8a920, depthTest: false }));
@@ -631,20 +789,91 @@ const controllers = [0, 1].map((i) => {
   scene.add(u.reticle);
 
   c.addEventListener('connected', (e) => {
-    u.connected = true; u.input = e.data; c.visible = true; u.hasPrev = false;
+    u.connected = true; u.input = e.data; c.visible = true; u.prev = [];
     if (e.data && (e.data.handedness === 'left' || e.data.handedness === 'right')) u.hand = e.data.handedness;
   });
-  c.addEventListener('disconnected', () => { u.connected = false; u.input = null; c.visible = false; u.reticle.visible = false; });
-  c.addEventListener('selectstart', () => {
-    sfx.unlock();
-    setRayFromController(c, raycaster);
-    fire(raycaster, c);
+  c.addEventListener('disconnected', () => {
+    if (heldBy && heldBy.c === c) dropHeld();
+    u.connected = false; u.input = null; c.visible = false; u.reticle.visible = false;
   });
+  c.addEventListener('selectstart', () => onPress(c, 'select'));
+  c.addEventListener('selectend', () => onRelease(c, 'select'));
+  c.addEventListener('squeezestart', () => onPress(c, 'squeeze'));
+  c.addEventListener('squeezeend', () => onRelease(c, 'squeeze'));
   scene.add(c);
   return c;
 });
 
-const roleOf = (c) => (c.userData.hand === dominant ? 'mallet' : 'glove');
+const isGunHand = (c) => c.userData.hand === dominant;
+const gunController = () => controllers.find((c) => c.userData.connected && isGunHand(c)) || null;
+const handling = () => state === 'countdown' || state === 'playing'; // можно перезаряжаться
+
+function onPress(c, input) {
+  sfx.unlock();
+  if (activePanel()) {
+    if (input === 'select') { setRayFromController(c, raycaster); click(raycaster, c); }
+    return;
+  }
+  if (isGunHand(c)) {
+    if (input !== 'select') return;
+    if (state === 'playing') {
+      const result = gun.pullTrigger(true);
+      if (result === 'shot') fireShot(c);
+      else if (result === 'dry') haptic(c, 0.2, 20);
+    } else gun.triggerTarget = 1;
+  } else tryGrab(c, input);
+}
+
+function onRelease(c, input) {
+  if (isGunHand(c)) { if (input === 'select') gun.pullTrigger(false); }
+  else if (heldBy && heldBy.c === c && heldBy.input === input) releaseHeld();
+}
+
+function tryGrab(c, input) {
+  if (!handling() || heldBy || !nearVendor(c)) return false;
+  const mesh = vend.mag;
+  vendor.remove(mesh);
+  vend.mag = null;
+  vend.state = 'wait'; vend.t = 0.6;
+  mesh.position.set(0, 0.03, -0.03);
+  mesh.rotation.set(gun.magTilt, 0, 0);
+  c.add(mesh);
+  heldBy = { c, mesh, input };
+  sfx.click();
+  haptic(c, 0.5, 40);
+  return true;
+}
+
+const magPos = new THREE.Vector3(), wellPos = new THREE.Vector3();
+function releaseHeld() {
+  const { c, mesh } = heldBy;
+  c.updateMatrixWorld(true);
+  gun.root.updateWorldMatrix(true, true);
+  mesh.getWorldPosition(magPos);
+  const close = gunController() && magPos.distanceTo(gun.wellWorld(wellPos)) <= INSERT_R;
+  if (close && gun.canInsert() && handling()) {
+    c.remove(mesh);
+    heldBy = null;
+    gun.insertMag(gun.spec.capacity);
+    stats.reloads++;
+    haptic(c, 0.6, 60);
+    haptic(gunController(), 0.8, 70);
+    return;
+  }
+  if (close && !gun.canInsert()) popup(new THREE.Vector3(0, eyeY - 0.35, -1.6), `СНАЧАЛА СБРОСЬ МАГАЗИН: ${buttonLetters().drop}`, MUSTARD, 0.1);
+  dropHeld();
+}
+
+function dropHeld() {
+  if (!heldBy) return;
+  const { c, mesh } = heldBy;
+  c.updateMatrixWorld(true);
+  const pos = mesh.getWorldPosition(new THREE.Vector3());
+  mesh.getWorldQuaternion(mesh.quaternion);
+  c.remove(mesh);
+  heldBy = null;
+  dropObject(mesh, pos, new THREE.Vector3(), { floorY: 0.05 });
+}
 
 function setRayFromController(c, rc) {
   c.updateMatrixWorld(true);
@@ -665,213 +894,183 @@ function haptic(c, intensity = 0.5, ms = 40) {
   } catch (e) { /* не критично */ }
 }
 
-function hapticBoth(intensity, ms) { for (const c of controllers) haptic(c, intensity, ms); }
-
-/** Расстояние от точки p до отрезка ab. */
-const segTmp = new THREE.Vector3();
-function distPointSeg(p, a, b) {
-  segTmp.copy(b).sub(a);
-  const l2 = segTmp.lengthSq();
-  let t = l2 > 1e-9 ? tmpV2.copy(p).sub(a).dot(segTmp) / l2 : 0;
-  t = clamp(t, 0, 1);
-  return tmpV2.copy(a).addScaledVector(segTmp, t).distanceTo(p);
+/** Отладка без шлема: пистолет держится у камеры и целится в точку под мышью. */
+const debugAim = new THREE.Vector3(0, EYE_DEFAULT, -8);
+function debugPose(c) {
+  const u = c.userData;
+  const m = new THREE.Vector3(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+  if (u.debugPose) { m.copy(u.debugPose.p); q.copy(u.debugPose.q); }
+  else if (isGunHand(c)) {
+    if (mouse.inside) { rcMouse.setFromCamera(mouse.ndc, camera); rcMouse.ray.at(8, debugAim); }
+    m.set(-freeSign() * 0.14, EYE_DEFAULT - 0.15, -0.45);
+    const muzzle = gun.muzzle.position;
+    for (let i = 0; i < 3; i++) { // поправка на вынос дула относительно контроллера
+      const from = muzzle.clone().applyQuaternion(q).add(m);
+      q.setFromUnitVectors(FWD, debugAim.clone().sub(from).normalize());
+    }
+  } else m.set(freeSign() * 0.3, EYE_DEFAULT - 0.35, -0.4);
+  c.matrix.compose(m, q, one);
+  c.matrixWorldNeedsUpdate = true;
 }
 
-const toolCenter = new THREE.Vector3();
-function updateTools(dt) {
+function updateHands(dt) {
   const presenting = renderer.xr.isPresenting;
+  const menu = !!activePanel();
   for (const c of controllers) {
     const u = c.userData;
-    if (DEBUG && !presenting) {
-      u.connected = true; c.visible = true;
-      if (u.debugPose) { c.matrix.compose(u.debugPose.p, u.debugPose.q, new THREE.Vector3(1, 1, 1)); c.matrixWorldNeedsUpdate = true; }
-      else if (u.hand === dominant && mouse.inside) {
-        rcMouse.setFromCamera(mouse.ndc, camera);
-        const dir = rcMouse.ray.direction;
-        const pos = rcMouse.ray.origin.clone().addScaledVector(dir, 0.75);
-        c.matrix.compose(pos, new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, -1), dir), new THREE.Vector3(1, 1, 1));
-        c.matrixWorldNeedsUpdate = true;
-      }
-    }
+    if (DEBUG && !presenting) { u.connected = true; c.visible = true; debugPose(c); }
     if (!u.connected) continue;
-
-    const role = roleOf(c);
-    if (role !== u.role) { u.role = role; u.hasPrev = false; }
-    u.mallet.visible = role === 'mallet';
-    u.glove.visible = role === 'glove';
-    const showBeam = state === 'menu' || state === 'results';
-    u.beam.visible = showBeam;
-    if (!showBeam) u.reticle.visible = false;
-
     c.updateMatrixWorld(true);
-    u.tip.copy(role === 'mallet' ? MALLET_TIP : GLOVE_C).applyMatrix4(c.matrixWorld);
-    if (u.hasPrev && dt > 0.0005) {
-      const sp = u.tip.distanceTo(u.prevTip) / dt;
-      u.speeds.shift(); u.speeds.push(sp);
-      u.peak = Math.max(...u.speeds);
-    } else { u.speeds = [0, 0, 0]; u.peak = 0; u.prevTip.copy(u.tip); }
-    u.hasPrev = true;
+    const gunHand = isGunHand(c);
+    u.glove.visible = !gunHand && !(heldBy && heldBy.c === c);
+    u.beam.visible = menu;
+    if (!menu) u.reticle.visible = false;
 
-    u.whooshCool -= dt;
-    if (role === 'mallet' && state === 'playing' && u.peak > 2.4 && u.whooshCool <= 0) {
-      sfx.whoosh(clamp(u.peak / 6, 0, 1));
-      u.whooshCool = 0.28;
+    // A/X — затвор, B/Y — сброс магазина (нажатие, а не удержание)
+    const pad = u.input && u.input.gamepad;
+    if (gunHand && pad) {
+      [[4, () => gun.rack()], [5, () => gun.releaseMag()]].forEach(([i, action]) => {
+        const down = !!(pad.buttons[i] && pad.buttons[i].pressed);
+        if (down && !u.prev[i] && handling()) { action(); haptic(c, 0.35, 30); }
+        u.prev[i] = down;
+      });
     }
   }
+
+  const gc = gunController();
+  if (gc) { if (gun.root.parent !== gc) gc.add(gun.root); gun.setHand(dominant); }
+  else gun.root.removeFromParent();
+  gun.update(dt);
+
+  const free = controllers.find((c) => c.userData.connected && !isGunHand(c));
+  vendRing.material.color.setHex(free && !heldBy && handling() && nearVendor(free) ? 0xe8a920 : 0x231f20);
 }
 
-function finishToolFrame() {
-  for (const c of controllers) if (c.userData.connected) c.userData.prevTip.copy(c.userData.tip);
-}
-
-// ============================================================ бой
+// ============================================================ стрельба и очки
 function addScore(delta) { game.score = Math.max(0, game.score + delta); }
-const resetCombo = () => { game.combo = 0; };
 
-function reactionOf(t) { // секунды с момента, как мишень вошла в зону досягаемости
-  const vz = t.V.z;
-  return clamp((t.localPos.z - REACH_Z) / vz, 0, 2);
+function penalty(points, localPos, label) {
+  addScore(-points);
+  game.combo = 0;
+  popup(localPos, label || `−${points}`, '#ff7a66', 0.05 * Math.max(3, -localPos.z));
 }
 
-function scoreSuccess(t, lp, wp, baseColor, label) {
+function loseLife() {
+  if (mode !== 'endless' || state !== 'playing') return;
+  game.lives--;
+  game.flash = 1;
+  if (game.lives <= 0) endRun('lives');
+}
+
+const shotRay = new THREE.Ray(), stopPos = new THREE.Vector3();
+/** Хитскан: луч из дула вдоль направления контроллера (без подброса от отдачи). */
+function fireShot(c) {
+  stats.shots++;
+  haptic(c, 1, 90);
+  gun.root.updateWorldMatrix(true, true);
+  tmpM.identity().extractRotation(c.matrixWorld);
+  gun.muzzle.getWorldPosition(shotRay.origin);
+  shotRay.direction.set(0, 0, -1).applyMatrix4(tmpM).normalize();
+  const from = shotRay.origin.clone();
+
+  let best = null, bestAlong = Infinity, bestOff = 0;
+  for (const t of targets) {
+    if (t.fall >= 0) continue;
+    const along = tmpV.copy(t.worldPos).sub(from).dot(shotRay.direction);
+    if (along <= 0 || along >= bestAlong) continue;
+    const off = shotRay.distanceToPoint(t.worldPos) / t.radius;
+    if (off <= 1.08) { best = t; bestAlong = along; bestOff = off; }
+  }
+
+  if (mode === 'endless') {
+    stopSign.userData.disc.getWorldPosition(stopPos);
+    if (shotRay.distanceToPoint(stopPos) <= STOP_R && stopPos.distanceTo(from) < bestAlong) {
+      stats.shots--;
+      tracer(from, stopPos);
+      endRun('stop');
+      return;
+    }
+  }
+
+  if (!best) {
+    const point = hitRoom(shotRay);
+    tracer(from, point);
+    burst(point, 0x8a8070, 6, 0.9);
+    sfx.miss();
+    penalty(10, content.worldToLocal(point.clone().lerp(from, 0.06)));
+    return;
+  }
+  tracer(from, shotRay.at(bestAlong, new THREE.Vector3()));
+  hitTarget(best, bestOff, c);
+}
+
+function hitTarget(t, off, c) {
+  const lp = t.localPos.clone(), wp = t.worldPos.clone();
+  const size = 0.05 * Math.max(3, t.dist);
+  t.fall = 0;
+  burst(wp, COL[t.type], t.type === 'gold' ? 36 : 20, t.type === 'gold' ? 3.5 : 2.5);
+  if (t.type === 'bomb') {
+    stats.bombs++;
+    sfx.bomb();
+    penalty(150, lp, 'БАХ! −150');
+    game.flash = 1;
+    haptic(c, 1, 200);
+    loseLife();
+    return;
+  }
+  const bull = off < 0.25;
   game.combo++;
   stats.maxCombo = Math.max(stats.maxCombo, game.combo);
-  const rt = reactionOf(t);
-  stats.rtSum += rt; stats.rtN++;
-  const base = t.type === 'gold' ? 300 : t.type === 'bomb' ? 50 : 100;
-  const bonus = t.type === 'bomb' ? 0 : Math.round(100 * clamp(1 - rt / 0.45, 0, 1));
-  const pts = Math.round((base + bonus) * multOf(game.combo));
+  stats.rtSum += t.age; stats.rtN++;
+  if (bull) stats.bulls++;
+  let base;
+  if (t.type === 'gold') { stats.golds++; base = 250; sfx.gold(); }
+  else {
+    stats.hits++;
+    base = 100 + (bull ? 100 : 0) + Math.round(100 * clamp(1 - (t.age - 0.35) / 1.4, 0, 1));
+    sfx.hit(game.combo);
+  }
+  sfx.hitMarker();
+  const pts = Math.round(base * multOf(game.combo));
   addScore(pts);
-  burst(wp, baseColor, t.type === 'gold' ? 36 : 20, t.type === 'gold' ? 3 : 2.2);
-  popup(lp, `+${pts}`, t.type === 'gold' ? MUSTARD : PAPER, 0.26);
-  if (bonus >= 70) popup(lp.clone().add(new THREE.Vector3(0, -0.28, 0)), 'БЫСТРО!', '#b9e0a6', 0.2);
-  if (label) popup(lp.clone().add(new THREE.Vector3(0, 0.25, 0)), label, '#b9e0a6', 0.2);
+  popup(lp, `+${pts}`, t.type === 'gold' ? MUSTARD : PAPER, size);
+  if (bull) popup(lp.clone().add(new THREE.Vector3(0, -size, 0)), 'В ЯБЛОЧКО', '#b9e0a6', size * 0.75);
   if (game.combo % 5 === 0) {
     sfx.comboUp(game.combo / 5);
-    popup(new THREE.Vector3(0, eyeY - 0.75, -2.6), `СЕРИЯ ×${game.combo}`, MUSTARD, 0.36);
+    popup(new THREE.Vector3(0, eyeY + 0.35, -3.2), `СЕРИЯ ×${game.combo}`, MUSTARD, 0.2);
   }
-}
-
-function hitRed(t, c) {
-  const lp = t.localPos.clone(), wp = t.worldPos.clone();
-  removeTarget(t);
-  stats.hits++;
-  sfx.thud(); sfx.hit(game.combo);
-  scoreSuccess(t, lp, wp, COL.good);
-  haptic(c, 0.8, 55);
-}
-
-function catchGold(t, c) {
-  const lp = t.localPos.clone(), wp = t.worldPos.clone();
-  removeTarget(t);
-  stats.golds++;
-  sfx.gold();
-  scoreSuccess(t, lp, wp, COL.gold);
-  haptic(c, 0.9, 90);
-}
-
-function deflectBomb(t, c) {
-  t.state = 'away';
-  t.awayT = 0;
-  // улетает обратно к стене тира (в локальных координатах), чуть вверх
-  t.awayV = new THREE.Vector3(rand(-1, 1), rand(1.2, 2), -Math.abs(t.V.z) * 1.6 - 2);
-  stats.deflects++;
-  const lp = t.localPos.clone(), wp = t.worldPos.clone();
-  sfx.deflect();
-  scoreSuccess(t, lp, wp, COL.bomb, 'ОТБИЛ');
-  haptic(c, 0.7, 60);
-}
-
-function bombBlast(t, reason, c) {
-  const lp = t.localPos.clone(), wp = t.worldPos.clone();
-  removeTarget(t);
-  stats.bombs++;
-  addScore(-150);
-  resetCombo();
-  sfx.bomb();
-  burst(wp, COL.bomb, 30, 3);
-  popup(lp, reason === 'head' ? 'БАХ! −150' : '−150', '#ff7a66', 0.3);
-  game.flash = 1;
-  if (reason === 'head') hapticBoth(1, 160); else haptic(c, 1, 160);
-}
-
-function expireRed(t) {
-  const lp = t.localPos.clone(), wp = t.worldPos.clone();
-  removeTarget(t);
-  stats.expired++;
-  addScore(-20);
-  resetCombo();
-  sfx.expire();
-  burst(wp, 0x8a8070, 5, 0.8);
-  popup(lp, '−20', '#ff7a66', 0.2);
 }
 
 function updateTargets(dt) {
-  camera.getWorldPosition(headW);
   for (const t of [...targets]) {
-    t.age += dt;
-    t.touchCool -= dt;
-    if (t.state === 'fly') {
-      t.localPos.copy(t.S).addScaledVector(t.V, t.age);
-    } else {
-      t.awayT += dt;
-      t.localPos.addScaledVector(t.awayV, dt);
-      if (t.awayT > 0.7) { burst(t.worldPos, COL.bomb, 10, 1.4); removeTarget(t); continue; }
-    }
-    t.sync();
-    const pop = easeOutBack(clamp(t.age / 0.2, 0, 1));
-    t.group.scale.setScalar(t.radius * pop);
-    if (t.type === 'bomb') {
-      t.body.rotation.z = Math.sin(clockT * 5 + t.seed) * 0.12;
-      t.spark.scale.setScalar(0.8 + 0.5 * Math.abs(Math.sin(clockT * 22 + t.seed)));
-    } else if (t.type === 'gold') t.body.rotation.z = clockT * 2 + t.seed;
-
-    if (state !== 'playing' || t.state !== 'fly') continue;
-
-    // --- бомба в голову ---
-    if (t.type === 'bomb') {
-      if (t.worldPos.distanceTo(headW) < 0.27 + t.radius) { bombBlast(t, 'head'); continue; }
-      if (t.localPos.z > 0.6) { removeTarget(t); continue; }
-    } else if (t.localPos.z > 0.3) { // пролетела мимо игрока
-      if (t.type === 'good') expireRed(t); else removeTarget(t);
-      continue;
-    }
-
-    // --- контакт с руками ---
-    let consumed = false;
-    for (const c of controllers) {
-      const u = c.userData;
-      if (!u.connected || consumed) continue;
-      if (u.role === 'mallet') {
-        const d = distPointSeg(t.worldPos, u.prevTip, u.tip);
-        if (d < t.hitR + MALLET_R) {
-          if (t.type === 'bomb') { bombBlast(t, 'mallet', c); consumed = true; }
-          else if (t.type === 'good') {
-            if (u.peak >= SWING_MIN) { hitRed(t, c); consumed = true; }
-            else if (t.touchCool <= 0) { sfx.tock(); haptic(c, 0.15, 20); t.touchCool = 0.3; }
-          }
-        }
-      } else if (u.role === 'glove') {
-        if (u.tip.distanceTo(t.worldPos) < t.hitR + GLOVE_R) {
-          if (t.type === 'gold') { catchGold(t, c); consumed = true; }
-          else if (t.type === 'bomb') { deflectBomb(t, c); consumed = true; }
-        }
-      }
-    }
-  }
-
-  for (const row of holes) for (const h of row) {
-    if (h.userData.flash > 0) { h.userData.flash -= dt; h.material.color.setHex(h.userData.flash > 0 ? 0xe8a920 : 0x0c0907); }
+    if (!targets.includes(t)) continue; // забег закончился внутри цикла
+    t.update(dt);
+    if (t.fall > 0.3) { removeTarget(t); continue; }
+    if (state !== 'playing' || t.fall >= 0 || t.age < t.life) continue;
+    const lp = t.localPos.clone();
+    burst(t.worldPos, 0x8a8070, 5, 0.8);
+    removeTarget(t);
+    if (t.type !== 'good') continue; // золото и бомба исчезают без штрафа
+    stats.expired++;
+    sfx.expire();
+    penalty(20, lp);
+    loseLife();
   }
 }
 
 // ============================================================ состояния игры
 function resetRun() {
-  game.timeLeft = GAME_TIME; game.elapsed = 0; game.score = 0; game.shownScore = 0; game.combo = 0;
-  game.newRecord = false; game.flash = 0; game.beatIdx = 0; game.fallbackBeat = 0; game.lastLane = 0;
-  Object.assign(stats, { hits: 0, golds: 0, deflects: 0, bombs: 0, expired: 0, maxCombo: 0, rtSum: 0, rtN: 0 });
+  Object.assign(game, {
+    timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0, lives: LIVES,
+    newRecord: false, flash: 0, spawnT: 0.2,
+  });
+  Object.assign(stats, emptyStats());
+  dropHeld();
   clearTargets(false);
-  sfx.bpm = 108;
+  clearDebris();
+  clearDecals();
+  gun.reset();
+  loadVendor(true);
 }
 
 /** Ставит контент в позицию головы и разворачивает по взгляду; подстраивает высоту под рост/сидячую позу. */
@@ -893,59 +1092,57 @@ function recenter() {
 
 function showMenu() {
   state = 'menu';
-  sfx.stopMusic();
+  dropHeld();
   clearTargets(false);
+  gun.reset();
   recenter();
   menuPanel.redraw();
   menuPanel.mesh.visible = true;
-  resultPanel.mesh.visible = hudPanel.mesh.visible = false;
+  resultPanel.mesh.visible = hudPanel.mesh.visible = table.visible = false;
   showBig('');
 }
 
-function startCountdown() {
+function startRun(m) {
   sfx.unlock();
+  mode = m;
   resetRun();
   recenter();
   state = 'countdown';
   game.countdown = COUNTDOWN;
   game.lastCount = -1;
   menuPanel.mesh.visible = resultPanel.mesh.visible = false;
-  hudPanel.mesh.visible = true;
-  hudDirty = true;
+  hudPanel.mesh.visible = table.visible = true;
+  stopSign.visible = mode === 'endless';
+  lastHud = '';
 }
 
 function startPlaying() {
   state = 'playing';
-  showBig('ГО!', MUSTARD);
-  setTimeout(() => { if (state === 'playing') showBig(''); }, 600);
+  showBig('ОГОНЬ!', MUSTARD);
   sfx.go();
-  sfx.startMusic();
 }
 
-function endGame() {
+function endRun(reason) {
   state = 'ending';
-  game.timeLeft = 0;
+  game.endReason = reason;
+  if (reason === 'time') game.timeLeft = 0;
   game.endTimer = 1.5;
-  sfx.stopMusic();
+  dropHeld();
   sfx.timeUp();
   clearTargets(true);
-  showBig('ВРЕМЯ!', '#ff7a66');
-  hudDirty = true;
+  showBig(reason === 'time' ? 'ВРЕМЯ!' : 'СТОП!', '#ff7a66');
 }
 
 function showResults() {
-  game.newRecord = game.score > game.best;
-  if (game.newRecord) {
-    game.best = game.score;
-    try { localStorage.setItem(BEST_KEY, String(game.best)); } catch (e) { /* ignore */ }
-  }
+  game.newRecord = game.score > bestOf(mode);
+  if (game.newRecord) write(bestKey(mode), String(game.score));
   state = 'results';
   showBig('');
-  hudPanel.mesh.visible = false;
+  hudPanel.mesh.visible = table.visible = false;
   recenter();
   resultPanel.redraw();
   resultPanel.mesh.visible = true;
-  sfx.fanfare(game.newRecord || game.score >= 3000);
+  sfx.fanfare(game.newRecord || game.score >= 4000);
 }
 
 // ============================================================ меню: указка
@@ -955,7 +1152,7 @@ function activePanel() {
   return null;
 }
 
-function fire(rc, controller) {
+function click(rc, controller) {
   const panel = activePanel();
   const p = panel && panel.pick(rc);
   if (p && p.button) {
@@ -990,12 +1187,13 @@ function updatePointers() {
   } else if (DEBUG && mouse.inside) {
     rcMouse.setFromCamera(mouse.ndc, camera);
     probe(rcMouse);
+    for (const c of controllers) c.userData.beam.visible = false;
   }
   panel.setHover(hoverBtn);
 }
 
 // ============================================================ главный цикл
-let hudDirty = true, hudT = 0, lastHud = '';
+let hudT = 0, lastHud = '';
 let xrFrames = -1;
 
 function updateGame(dt) {
@@ -1006,18 +1204,12 @@ function updateGame(dt) {
     if (game.countdown <= 0) startPlaying();
   } else if (state === 'playing') {
     game.elapsed += dt;
-    game.timeLeft = Math.max(0, GAME_TIME - game.elapsed);
-    const d = difficulty();
-    sfx.update(d);
-    const audioBeats = sfx.music && sfx.ctx && sfx.ctx.state === 'running';
-    let beats = audioBeats ? sfx.consumeBeats() : 0;
-    if (!audioBeats) { // нет звука — темп держим таймером
-      game.fallbackBeat += dt;
-      const bd = 60 / bpmNow();
-      while (game.fallbackBeat >= bd) { game.fallbackBeat -= bd; beats++; }
+    if (game.elapsed > 0.6 && bigText.text) showBig('');
+    if (mode === 'timed') {
+      game.timeLeft = Math.max(0, GAME_TIME - game.elapsed);
+      if (game.timeLeft <= 0) { endRun('time'); return; }
     }
-    for (let i = 0; i < beats; i++) onBeat();
-    if (game.timeLeft <= 0) endGame();
+    spawnStep(dt);
   } else if (state === 'ending') {
     game.endTimer -= dt;
     if (game.endTimer <= 0) showResults();
@@ -1030,17 +1222,12 @@ function updateHud(dt) {
   if (Math.abs(diff) > 0.5) game.shownScore += diff * Math.min(1, dt * 12); else game.shownScore = game.score;
   game.flash = Math.max(0, game.flash - dt * 2.5);
   hudT += dt;
-  const sig = `${game.timeLeft.toFixed(1)}|${Math.round(game.shownScore)}|${game.combo}|${game.flash > 0.01 ? 1 : 0}`;
+  const sig = [game.timeLeft.toFixed(1), Math.round(game.shownScore), game.combo, game.lives, game.flash > 0.01, gun.ammoText, reloadHint()].join('|');
   if (sig !== lastHud && hudT > 0.045) { lastHud = sig; hudT = 0; hudPanel.redraw(); }
 }
 
-let last = performance.now();
-renderer.setAnimationLoop(() => {
-  const now = performance.now();
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
+function step(dt) {
   clockT += dt;
-
   const presenting = renderer.xr.isPresenting;
   content.visible = presenting || DEBUG;
   if (!presenting && !DEBUG) { // витрина на обычном экране: медленный обзор зала
@@ -1057,32 +1244,65 @@ renderer.setAnimationLoop(() => {
   }
 
   updateGame(dt);
-  updateTools(dt);
+  updateHands(dt);
+  updateVendor(dt);
   updateTargets(dt);
-  finishToolFrame();
   updatePointers();
+  updateDebris(dt);
+  updateTracers(dt);
   updateParticles(dt);
   updatePopups(dt);
   updateHud(dt);
   renderer.render(scene, camera);
+}
+
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  step(dt);
 });
 
 // ============================================================ ввод (только отладка)
+/** Взять магазин из автомата и вставить — свободная рука двигается сама. */
+function debugReload() {
+  const c = controllers.find((x) => !isGunHand(x));
+  if (!handling() || heldBy || vend.state !== 'ready') return false;
+  const at = (p) => { c.userData.debugPose = { p, q: new THREE.Quaternion() }; debugPose(c); c.updateMatrixWorld(true); };
+  at(vend.mag.getWorldPosition(new THREE.Vector3()));
+  if (!tryGrab(c, 'squeeze')) return false;
+  step(0.016);
+  gun.root.updateWorldMatrix(true, true);
+  at(gun.wellWorld(new THREE.Vector3()).add(new THREE.Vector3(0, -0.04, 0)));
+  releaseHeld();
+  c.userData.debugPose = null;
+  return true;
+}
+
 if (DEBUG) {
-  renderer.domElement.addEventListener('pointermove', (e) => {
+  const point = (e) => {
     mouse.ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
     mouse.inside = true;
-  });
+  };
+  renderer.domElement.addEventListener('pointermove', point);
   renderer.domElement.addEventListener('pointerdown', (e) => {
     sfx.unlock();
-    mouse.ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    point(e);
     camera.updateMatrixWorld(true);
-    rcMouse.setFromCamera(mouse.ndc, camera);
-    fire(rcMouse, null);
+    if (activePanel()) { rcMouse.setFromCamera(mouse.ndc, camera); click(rcMouse, null); return; }
+    const c = controllers.find(isGunHand);
+    debugPose(c);
+    onPress(c, 'select');
   });
+  window.addEventListener('pointerup', () => gun.pullTrigger(false));
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR' && state !== 'countdown') startCountdown();
+    if (e.code === 'KeyR' && state !== 'countdown') startRun(mode);
     else if (e.code === 'Escape' && state !== 'menu') showMenu();
+    else if (!handling()) return;
+    else if (e.code === 'KeyF') gun.rack();
+    else if (e.code === 'KeyB') gun.releaseMag();
+    else if (e.code === 'KeyE') debugReload();
   });
   document.body.classList.add('debug');
 }
@@ -1108,7 +1328,9 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.position.set(0, EYE_DEFAULT, 0);
   camera.quaternion.identity();
   camera.updateMatrixWorld(true);
-  for (const c of controllers) { const u = c.userData; u.reticle.visible = false; c.visible = false; u.connected = false; u.hasPrev = false; }
+  dropHeld();
+  gun.root.removeFromParent();
+  for (const c of controllers) { const u = c.userData; u.reticle.visible = false; c.visible = false; u.connected = false; }
   if (state !== 'menu' && state !== 'results') showMenu();
   else { recenter(); menuPanel.redraw(); resultPanel.redraw(); }
 });
@@ -1134,16 +1356,25 @@ if (navigator.xr && navigator.xr.isSessionSupported) {
 }
 
 // ============================================================ старт
+loadVendor(true);
 layout();
 showMenu();
 document.getElementById('loading').remove();
 
 // Отладочный доступ (используется автотестом, на игру не влияет)
-window.__game = {
-  get state() { return state; },
-  get score() { return game.score; },
-  get combo() { return game.combo; },
-  stats, game, targets, camera, controllers, content, renderer,
-  setDominant, startCountdown, showMenu, spawnTarget, onBeat,
-  pose(hand, p, q) { const c = controllers.find((x) => x.userData.hand === hand); c.userData.debugPose = { p: p.clone(), q: q.clone() }; },
-};
+if (DEBUG) {
+  window.__game = {
+    get state() { return state; },
+    get mode() { return mode; },
+    get gun() { return gun; },
+    get held() { return heldBy; },
+    stats, game, targets, camera, controllers, content, renderer, scene, vend, stopSign, mouse, debugAim,
+    setDominant, setGun, startRun, showMenu, spawnTarget, step, debugReload, onPress, onRelease,
+    /** Прицелиться в точку мира и нажать на спуск. */
+    shootAt(p) {
+      const c = controllers.find(isGunHand);
+      mouse.inside = false; debugAim.copy(p); debugPose(c); c.updateMatrixWorld(true);
+      onPress(c, 'select'); onRelease(c, 'select');
+    },
+  };
+}

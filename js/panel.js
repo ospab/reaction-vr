@@ -22,7 +22,7 @@ export function txt(c, s, x, y, size, color, align = 'center', weight = '700') {
 
 export function drawButton(c, b, hover) {
   c.save();
-  const size = Math.round(b.h * 0.55);
+  const size = b.font || Math.round(b.h * 0.55);
   c.fillStyle = 'rgba(0,0,0,0.45)';
   c.fillRect(b.x + 8, b.y + 8, b.w, b.h);
   // b.toggle: переключатель — выбранный залит горчичным, невыбранный бумажный
