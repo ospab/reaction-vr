@@ -6,19 +6,22 @@
   <meta name="theme-color" content="#1d1612">
   <title>Тест на реакцию — VR</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #1d1612; overflow: hidden; font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #f1e6cf; }
-    canvas { display: block; cursor: crosshair; touch-action: none; }
-    #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; }
-    #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #1d1612; font-size: 20px; z-index: 5; }
-    #ui { position: fixed; left: 0; right: 0; bottom: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
-    #ui > * { pointer-events: auto; }
-    #vr-note, #hint { font-size: 13px; opacity: .7; text-shadow: 0 1px 2px #000; }
-    .in-vr #ui { display: none; }
+    html, body { margin: 0; height: 100%; background: #1d1612; overflow: hidden; font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #231f20; }
+    canvas { display: block; touch-action: none; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #1d1612; color: #f1e6cf; font-size: 20px; z-index: 5; }
+    #landing { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; box-sizing: border-box; pointer-events: none; }
+    #card { pointer-events: auto; max-width: 520px; background: #f1e6cf; border: 6px solid #231f20; box-shadow: 12px 12px 0 rgba(0,0,0,.5); padding: 28px 32px 26px; }
+    #card h1 { margin: 0 0 4px; font-size: 56px; line-height: 1; font-weight: 900; letter-spacing: -.01em; }
+    #card .sub { margin: 0 0 18px; color: #6b6152; font-size: 17px; }
+    #card ul { margin: 0 0 20px; padding: 0; list-style: none; font-size: 17px; line-height: 1.5; border-top: 4px solid #231f20; padding-top: 14px; }
+    #card li b { font-weight: 900; }
+    #vr-note { margin-top: 14px; font-size: 14px; color: #6b6152; }
+    .in-vr #landing, .debug #landing { display: none; }
     #vr-slot button {
-      position: static !important; display: block !important; width: auto !important; left: auto !important;
-      padding: 12px 28px !important; font: 900 16px "Segoe UI", Roboto, Arial, sans-serif !important;
-      color: #231f20 !important; background: #e8a920 !important; border: 3px solid #231f20 !important;
-      border-radius: 0 !important; box-shadow: 5px 5px 0 rgba(0,0,0,.5); opacity: 1 !important; cursor: pointer;
+      position: static !important; display: block !important; width: 100% !important; left: auto !important;
+      padding: 16px 28px !important; font: 900 20px "Segoe UI", Roboto, Arial, sans-serif !important;
+      color: #231f20 !important; background: #e8a920 !important; border: 4px solid #231f20 !important;
+      border-radius: 0 !important; box-shadow: 6px 6px 0 rgba(0,0,0,.5); opacity: 1 !important; cursor: pointer;
     }
   </style>
   <script type="importmap">
@@ -27,11 +30,18 @@
 </head>
 <body>
   <div id="loading">Загрузка…</div>
-  <div id="flash"></div>
-  <div id="ui">
-    <div id="vr-slot"></div>
-    <div id="vr-note"></div>
-    <div id="hint">Мышь — прицел · клик — выстрел · R — рестарт · Esc — меню</div>
+  <div id="landing">
+    <div id="card">
+      <h1>РЕАКЦИЯ</h1>
+      <p class="sub">VR-тир на 30 секунд. Только для шлема.</p>
+      <ul>
+        <li><b>Мишень</b> — бей молотком с замахом</li>
+        <li><b>Золото</b> — лови свободной рукой</li>
+        <li><b>Бомба</b> — отбей ладонью или увернись</li>
+      </ul>
+      <div id="vr-slot"></div>
+      <div id="vr-note"></div>
+    </div>
   </div>
   <script type="module" src="./js/main.js"></script>
 </body>

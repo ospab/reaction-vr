@@ -10,6 +10,7 @@ export class Sfx {
     this.step = 0;
     this.nextT = 0;
     this.kicks = [];
+    this.beatQueue = [];
   }
 
   /** Вызывать из обработчика пользовательского жеста (клик / курок / старт VR). */
@@ -141,6 +142,26 @@ export class Sfx {
     notes.forEach((f, i) => this.tone({ f, dur: 0.4, type: 'triangle', vol: 0.2, delay: 0.1 + i * 0.12 }));
   }
 
+  // ---------- звуки ближнего боя ----------
+
+  /** Удар молотком: глухой «тум» + щелчок. */
+  thud(pan = 0) {
+    this.tone({ f: 130, f2: 55, dur: 0.18, type: 'sine', vol: 0.5, pan });
+    this.noise({ dur: 0.06, vol: 0.25, type: 'bandpass', freq: 1800, pan });
+  }
+
+  whoosh(k = 0.5) {
+    this.noise({ dur: 0.18, vol: 0.05 + 0.1 * k, type: 'bandpass', freq: 500, freq2: 2200 });
+  }
+
+  /** Слабое касание — не засчитано. */
+  tock() { this.tone({ f: 260, f2: 200, dur: 0.06, type: 'triangle', vol: 0.1 }); }
+
+  deflect(pan = 0) {
+    this.noise({ dur: 0.08, vol: 0.25, type: 'bandpass', freq: 2500, pan });
+    this.tone({ f: 620, f2: 280, dur: 0.14, type: 'square', vol: 0.1, pan });
+  }
+
   // ---------- фоновый пульс, ускоряется вместе с игрой ----------
 
   startMusic() {
@@ -148,10 +169,21 @@ export class Sfx {
     this.music = true;
     this.step = 0;
     this.kicks.length = 0;
+    this.beatQueue.length = 0;
+    this.bpm = 108;
     this.nextT = this.ctx.currentTime + 0.1;
   }
 
-  stopMusic() { this.music = false; }
+  stopMusic() { this.music = false; this.beatQueue.length = 0; }
+
+  /** Сколько долей музыки наступило с прошлого вызова (спавн мишеней привязан к ритму). */
+  consumeBeats() {
+    const c = this.ctx;
+    if (!c || !this.music) return 0;
+    let n = 0;
+    while (this.beatQueue.length && this.beatQueue[0] <= c.currentTime) { this.beatQueue.shift(); n++; }
+    return n;
+  }
 
   update(progress) {
     const c = this.ctx;
@@ -181,6 +213,7 @@ export class Sfx {
     if (i % 2 === 0) {
       this.tone({ f: 150, f2: 42, dur: 0.16, type: 'sine', vol: 0.3, delay: d });
       this.kicks.push(t);
+      this.beatQueue.push(t);
     } else {
       this.noise({ dur: 0.04, vol: 0.05, type: 'highpass', freq: 7500, delay: d });
       const bass = [55, 55, 65.4, 49][Math.floor(i / 8) % 4];

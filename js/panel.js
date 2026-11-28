@@ -22,14 +22,19 @@ export function txt(c, s, x, y, size, color, align = 'center', weight = '700') {
 
 export function drawButton(c, b, hover) {
   c.save();
+  const size = Math.round(b.h * 0.55);
   c.fillStyle = 'rgba(0,0,0,0.45)';
   c.fillRect(b.x + 8, b.y + 8, b.w, b.h);
-  c.fillStyle = hover ? '#d6402f' : '#e8a920';
+  // b.toggle: переключатель — выбранный залит горчичным, невыбранный бумажный
+  let fill = b.toggle ? (b.selected ? '#e8a920' : '#f1e6cf') : '#e8a920';
+  let ink = '#231f20';
+  if (hover) { fill = b.toggle && !b.selected ? '#e3d3a8' : '#d6402f'; if (fill === '#d6402f') ink = '#f1e6cf'; }
+  c.fillStyle = fill;
   c.fillRect(b.x, b.y, b.w, b.h);
   c.lineWidth = 6;
   c.strokeStyle = '#231f20';
   c.strokeRect(b.x, b.y, b.w, b.h);
-  txt(c, b.label, b.x + b.w / 2, b.y + b.h / 2 + 3, 58, hover ? '#f1e6cf' : '#231f20', 'center', '900');
+  txt(c, b.label, b.x + b.w / 2, b.y + b.h / 2 + 3, size, ink, 'center', '900');
   c.restore();
 }
 
