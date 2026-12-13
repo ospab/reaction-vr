@@ -27,7 +27,12 @@ export class Sfx {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         this.ctx = new AC();
+        // мягкий ограничитель только для тихих звуков: выстрел идёт мимо, иначе от него остаётся щелчок
         const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -8;
+        comp.ratio.value = 4;
+        this.loud = this.ctx.createGain();
+        this.loud.connect(this.ctx.destination);
         this.master = this.ctx.createGain();
         this.master.gain.value = 0.9;
         this.master.connect(comp);
@@ -44,7 +49,7 @@ export class Sfx {
     }
   }
 
-  play(name, { vol = 1, rate = 1, delay = 0, pan = 0, dur = null } = {}) {
+  play(name, { vol = 1, rate = 1, delay = 0, pan = 0, dur = null, loud = false } = {}) {
     const c = this.ctx, buffer = this.buffers[name];
     if (!c || !buffer) return;
     const t = c.currentTime + delay;
@@ -61,14 +66,14 @@ export class Sfx {
       out.pan.value = Math.max(-1, Math.min(1, pan));
       gain.connect(out);
     }
-    out.connect(this.master);
+    out.connect(loud ? this.loud : this.master);
     src.start(t);
     if (dur) src.stop(t + dur);
   }
 
   // ---------- пистолет ----------
   /** kind: '45' — тяжёлый выстрел (.45 ACP), '9' — 9 мм. */
-  gunshot(kind, rate = 1) { this.play(pick([`shot_${kind}_1`, `shot_${kind}_2`]), { rate: rate * vary(0.05) }); }
+  gunshot(kind, rate = 1) { this.play(pick([`shot_${kind}_1`, `shot_${kind}_2`]), { vol: 0.9, rate: rate * vary(0.05), loud: true }); }
   dryfire() { this.play('dry', { vol: 0.5, rate: 1.15 }); }
   slideBack() { this.play('slide_back', { vol: 0.8 }); }
   slideFwd() { this.play('slide_fwd', { vol: 0.85 }); }

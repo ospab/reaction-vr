@@ -15,7 +15,7 @@ export const GUNS = {
     id: 'deagle', name: 'DESERT EAGLE', url: 'assets/deagle.glb', capacity: 7,
     length: 0.27, bore: 1.05, front: 2.38, rear: -2.42, gripZ: -1.6, heel: [-1.2, -1.85],
     slide: 'gun_slider', trigger: 'trigger', hammer: 'rear_trigger', mag: null,
-    travel: 0.045, kickBack: 0.7, kickUp: 1.2, shot: ['45', 0.85], calibre: '50ae',
+    travel: 0.045, kickBack: 0.7, kickUp: 1.2, shot: ['45', 0.9], calibre: '50ae',
     // отдельный магазин — из другой модели Desert Eagle (в основной его нет)
     magSource: { url: 'assets/deagle_mag.glb', node: 'Mag', yaw: Math.PI / 2, scale: 0.27 / 2.36 },
   },
@@ -23,7 +23,7 @@ export const GUNS = {
     id: 'glock', name: 'GLOCK 19', url: 'assets/glock19.glb', capacity: 15,
     length: 0.187, bore: 2.6, front: 5.16, rear: -5.2, gripZ: -3.0, heel: [-3.4, -4.1],
     slide: 'slider', trigger: 'trigger', hammer: null, mag: 'gun_charger', still: 'lower_barrel',
-    travel: 0.032, kickBack: 0.45, kickUp: 0.65, shot: ['9', 1], calibre: '9x19',
+    travel: 0.032, kickBack: 0.45, kickUp: 0.65, shot: ['9', 1.12], calibre: '9x19',
   },
 };
 
@@ -124,6 +124,7 @@ export class Pistol {
     this.sfx = sfx;
     this.spec = GUNS[id];
     this.onEject = null;          // (worldPos, worldVel, live, worldQuat) — гильза / патрон
+    this.infinite = false;        // бесконечные патроны: магазин не пустеет и не сбрасывается
     this.onMagDrop = null;        // (worldPos, worldQuat, rounds) — выброшенный магазин
     const spec = this.spec;
 
@@ -279,7 +280,7 @@ export class Pistol {
 
   /** Досылает патрон из магазина (магазин могли сбросить, пока затвор в движении). */
   feed() {
-    if (this.mag > 0) { this.chamber = 1; this.mag -= 1; }
+    if (this.mag > 0) { this.chamber = 1; if (!this.infinite) this.mag -= 1; }
     this.displayDirty = true;
   }
 
@@ -351,7 +352,7 @@ export class Pistol {
 
   /** Сбросить магазин. @returns число патронов в сброшенном магазине или null */
   releaseMag() {
-    if (this.mag === null) return null;
+    if (this.mag === null || this.infinite) return null;
     const rounds = this.mag;
     this.mag = null;
     this.magInsertT = 1;
@@ -430,7 +431,7 @@ export class Pistol {
     if (this.displayDirty) this._drawDisplay();
   }
 
-  get ammoText() { return this.mag === null ? `–+${this.chamber}` : `${this.mag}+${this.chamber}`; }
+  get ammoText() { return this.infinite ? '∞' : this.mag === null ? `–+${this.chamber}` : `${this.mag}+${this.chamber}`; }
 
   _drawDisplay() {
     this.displayDirty = false;

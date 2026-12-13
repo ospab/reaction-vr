@@ -12,7 +12,6 @@ const DEBUG = new URLSearchParams(location.search).has('debug');
 
 const GAME_TIME = 30;
 const COUNTDOWN = 3;
-const LIVES = 3;
 const EYE_DEFAULT = 1.6;
 const BEST_KEY = 'reaction-aim-best';   // + режим и оружие
 const HAND_KEY = 'reaction-vr-hand';
@@ -141,7 +140,7 @@ let gunId = GUNS[read(GUN_KEY)] ? read(GUN_KEY) : 'deagle';
 const freeSign = () => (dominant === 'right' ? -1 : 1); // сторона свободной руки
 
 const game = {
-  timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0, lives: LIVES,
+  timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0,
   countdown: COUNTDOWN, lastCount: -1, endTimer: 0, flash: 0, spawnT: 0,
   newRecord: false, endReason: 'time',
 };
@@ -456,7 +455,7 @@ function updateVendor(dt) {
 
 const grabPoint = new THREE.Vector3(), handPoint = new THREE.Vector3();
 function nearVendor(c) {
-  if (vend.state !== 'ready') return false;
+  if (!vendor.visible || vend.state !== 'ready') return false;
   vend.mag.updateWorldMatrix(true, false);
   grabPoint.set(0, -0.045, 0).applyMatrix4(vend.mag.matrixWorld);
   c.updateMatrixWorld(true);
@@ -641,14 +640,15 @@ const menuPanel = new Panel(2.4, 1.5, 512, (c, P) => {
 
   [['timed', 72], ['endless', 640]].forEach(([m, x]) => {
     addButton(c, P, { id: m, x, y: 605, w: 500, h: 88, label: MODES[m], font: 40, onClick: () => startRun(m) });
-    txt(c, `Рекорд: ${bestOf(m)}`, x + 250, 724, 26, INK, 'center', '700');
+    const note = m === 'endless' ? ' · патроны не кончаются' : '';
+    txt(c, `Рекорд: ${bestOf(m)}${note}`, x + 250, 724, 26, INK, 'center', '700');
   });
 });
 
 const resultPanel = new Panel(2.4, 1.5, 512, (c, P) => {
   const W = P.W;
   drawBackground(c, W, P.H);
-  const title = { time: 'ВРЕМЯ ВЫШЛО', lives: 'ЖИЗНИ КОНЧИЛИСЬ', stop: 'СТРЕЛЬБА ОКОНЧЕНА' }[game.endReason];
+  const title = game.endReason === 'time' ? 'ВРЕМЯ ВЫШЛО' : 'СТРЕЛЬБА ОКОНЧЕНА';
   txt(c, title, 70, 78, 62, INK, 'left', '900');
   txt(c, `${MODES[mode]} · ${GUNS[gunId].name}`, 72, 128, 24, MUTED, 'left', '700');
   c.fillStyle = INK; c.fillRect(70, 152, W - 158, 5);
@@ -703,11 +703,9 @@ const hudPanel = new Panel(2.4, 0.62, 512, (c, P) => {
     head(0, 'ВРЕМЯ');
     txt(c, Math.max(0, game.timeLeft).toFixed(1), col(0), 122, 70, danger ? RED : INK, 'center', '900');
   } else {
-    head(0, 'ЖИЗНИ');
-    for (let i = 0; i < LIVES; i++) {
-      c.fillStyle = i < game.lives ? RED : 'rgba(35,31,32,0.2)';
-      c.beginPath(); c.arc(col(0) + (i - 1) * 62, 120, 24, 0, Math.PI * 2); c.fill();
-    }
+    const s = Math.floor(game.elapsed);
+    head(0, 'ВРЕМЯ');
+    txt(c, `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, col(0), 122, 70, INK, 'center', '900');
   }
   head(1, 'ОЧКИ');
   txt(c, String(Math.round(game.shownScore)), col(1), 122, 74, INK, 'center', '900');
@@ -1001,13 +999,6 @@ function penalty(points, localPos, label) {
   popup(localPos, label || `−${points}`, '#ff7a66', 0.05 * Math.max(3, -localPos.z));
 }
 
-function loseLife() {
-  if (mode !== 'endless' || state !== 'playing') return;
-  game.lives--;
-  game.flash = 1;
-  if (game.lives <= 0) endRun('lives');
-}
-
 const shotRay = new THREE.Ray(), stopPos = new THREE.Vector3();
 /** Хитскан: луч из дула вдоль направления контроллера (без подброса от отдачи). */
 function fireShot(c) {
@@ -1061,7 +1052,6 @@ function hitTarget(t, off, c) {
     penalty(150, lp, 'БАХ! −150');
     game.flash = 1;
     haptic(c, 1, 200);
-    loseLife();
     return;
   }
   const bull = off < 0.25;
@@ -1100,14 +1090,13 @@ function updateTargets(dt) {
     stats.expired++;
     sfx.expire();
     penalty(20, lp);
-    loseLife();
   }
 }
 
 // ============================================================ состояния игры
 function resetRun() {
   Object.assign(game, {
-    timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0, lives: LIVES,
+    timeLeft: GAME_TIME, elapsed: 0, score: 0, shownScore: 0, combo: 0,
     newRecord: false, flash: 0, spawnT: 0.2,
   });
   Object.assign(stats, emptyStats());
@@ -1116,6 +1105,8 @@ function resetRun() {
   clearDebris();
   clearDecals();
   gun.reset();
+  gun.infinite = mode === 'endless'; // в бесконечном режиме патроны не кончаются
+  vendor.visible = !gun.infinite;
   loadVendor(true);
 }
 
@@ -1141,6 +1132,7 @@ function showMenu() {
   dropHeld();
   clearTargets(false);
   gun.reset();
+  gun.infinite = false;
   recenter();
   menuPanel.redraw();
   menuPanel.mesh.visible = true;
@@ -1268,7 +1260,7 @@ function updateHud(dt) {
   if (Math.abs(diff) > 0.5) game.shownScore += diff * Math.min(1, dt * 12); else game.shownScore = game.score;
   game.flash = Math.max(0, game.flash - dt * 2.5);
   hudT += dt;
-  const sig = [game.timeLeft.toFixed(1), Math.round(game.shownScore), game.combo, game.lives, game.flash > 0.01, gun.ammoText, reloadHint()].join('|');
+  const sig = [game.timeLeft.toFixed(1), Math.round(game.shownScore), game.combo, Math.floor(game.elapsed), game.flash > 0.01, gun.ammoText, reloadHint()].join('|');
   if (sig !== lastHud && hudT > 0.045) { lastHud = sig; hudT = 0; hudPanel.redraw(); }
 }
 

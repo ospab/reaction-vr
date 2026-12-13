@@ -15,14 +15,14 @@
 
 | Файлы | Набор | Автор | Источник |
 |---|---|---|---|
-| `shot_45_*`, `shot_9_*` | The Free Firearm Sound Library (записи 1911 .45 ACP и Walther PPQ 9 мм) | Ben Jaszczak, Brian Nelson, Kevin Heras, Matthew Nanney | https://opengameart.org/content/the-free-firearm-sound-library |
+| `shot_45_*`, `shot_9_*` | The Free Firearm Sound Library (записи пистолета 1911 и револьвера 1917, оба .45) | Ben Jaszczak, Brian Nelson, Kevin Heras, Matthew Nanney | https://opengameart.org/content/the-free-firearm-sound-library |
 | `mag_out`, `mag_in`, `slide_back`, `slide_fwd` | Handgun Reload Sound Effect | zer0_sol | https://opengameart.org/content/handgun-reload-sound-effect |
 | `lock`, `dry` | Gun Reload Sound Effects | BMacZero | https://opengameart.org/content/gun-reload-sound-effects |
 | `casing_*`, `plate_*`, `wood_*`, `dispense` | 100 CC0 metal and wood SFX | rubberduck | https://opengameart.org/content/100-cc0-metal-and-wood-sfx |
 | `bell*`, `gong`, `explosion`, `click`, `tick` | 100 CC0 SFX | rubberduck | https://opengameart.org/content/100-cc0-sfx |
 
-Записи выстрелов и перезарядки обрезаны, сведены в моно и нормализованы; выстрелы переведены в 48 кГц.
-Записи именно Desert Eagle в библиотеке нет: для него взят выстрел .45 ACP с пониженной скоростью.
+Записи перезарядки обрезаны, сведены в моно и нормализованы. Выстрелы сведены из нескольких дублей: наложение, усиление низов и мягкое насыщение, 48 кГц.
+Записей именно Desert Eagle и Glock в этих выстрелах нет: для Desert Eagle взят калибр .45 с пониженной скоростью, для Glock — он же с повышенной.
 
 ## Код
 
