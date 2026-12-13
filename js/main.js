@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { VRButton } from '../vendor/VRButton.js';
 import { Sfx } from './audio.js';
-import { GUNS, Pistol, loadGunAssets } from './pistol.js';
+import { GUNS, Weapon, loadGunAssets } from './weapons.js';
 import { useReflections } from './cartridge.js';
 import { Panel, txt, drawButton, drawBackground, FONT } from './panel.js';
 
@@ -25,6 +25,7 @@ const GRAB_R = 0.16;        // зона хвата магазина у авто�
 const INSERT_R = 0.16;      // насколько близко к рукояти отпустить магазин, м
 const AUTO_INSERT_R = 0.11; // ближе этого магазин входит в рукоять сам
 const SLIDE_R = 0.14;       // зона хвата затвора, м
+const SUPPORT_R = 0.16;     // зона хвата второй рукой (цевьё или рукоять), м
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -144,7 +145,7 @@ const game = {
   countdown: COUNTDOWN, lastCount: -1, endTimer: 0, flash: 0, spawnT: 0,
   newRecord: false, endReason: 'time',
 };
-const emptyStats = () => ({ shots: 0, hits: 0, golds: 0, bulls: 0, bombs: 0, expired: 0, maxCombo: 0, rtSum: 0, rtN: 0, reloads: 0 });
+const emptyStats = () => ({ shots: 0, onTarget: 0, hits: 0, golds: 0, bulls: 0, bombs: 0, expired: 0, maxCombo: 0, rtSum: 0, rtN: 0, reloads: 0 });
 const stats = emptyStats();
 const bestKey = (m) => `${BEST_KEY}-${m}-${gunId}`;
 const bestOf = (m) => parseInt(read(bestKey(m)) || '0', 10) || 0;
@@ -152,15 +153,15 @@ const bestOf = (m) => parseInt(read(bestKey(m)) || '0', 10) || 0;
 const multOf = (combo) => Math.min(3, 1 + 0.5 * Math.floor(combo / 5));
 const difficulty = () => (mode === 'timed' ? clamp(game.elapsed / GAME_TIME, 0, 1) : 1 - Math.exp(-game.elapsed / 40));
 
-// ---------- пистолеты ----------
+// ---------- оружие ----------
 let assets;
 try {
   assets = await loadGunAssets();
 } catch (e) {
-  document.getElementById('loading').textContent = 'Не удалось загрузить модели пистолетов. Обновите страницу.';
+  document.getElementById('loading').textContent = 'Не удалось загрузить модели оружия. Обновите страницу.';
   throw e;
 }
-const guns = Object.fromEntries(Object.keys(GUNS).map((id) => [id, new Pistol(sfx, assets, id)]));
+const guns = Object.fromEntries(Object.keys(GUNS).map((id) => [id, new Weapon(sfx, assets, id)]));
 let gun = guns[gunId];
 
 // ============================================================ мишени
@@ -430,16 +431,16 @@ let vendRing;
 table.add(vendor, stopSign);
 content.add(table);
 
-const MAG_SHOW = 0.1; // на сколько готовый магазин выступает из щели
+const magShow = () => gun.magLength + 0.01; // на сколько готовый магазин выступает из щели
 
-/** Ставит в автомат новый магазин текущего пистолета. */
+/** Ставит в автомат новый магазин (или спидлоадер) для текущего оружия. */
 function loadVendor(instant) {
   if (vend.mag) vendor.remove(vend.mag);
   vend.mag = gun.newMagazine();
   vendor.add(vend.mag);
   vend.state = instant ? 'ready' : 'rise';
   vend.t = instant ? 1 : 0;
-  vend.mag.position.set(0, 0.12 + MAG_SHOW * vend.t, 0);
+  vend.mag.position.set(0, 0.12 + magShow() * vend.t, 0);
 }
 
 function updateVendor(dt) {
@@ -448,7 +449,7 @@ function updateVendor(dt) {
     if (vend.t <= 0) { loadVendor(false); sfx.dispense(freeSign() * 0.5); }
   } else if (vend.state === 'rise') {
     vend.t = Math.min(1, vend.t + dt / 0.25);
-    vend.mag.position.y = 0.12 + MAG_SHOW * easeOutBack(vend.t);
+    vend.mag.position.y = 0.12 + magShow() * easeOutBack(vend.t);
     if (vend.t >= 1) vend.state = 'ready';
   }
 }
@@ -457,7 +458,7 @@ const grabPoint = new THREE.Vector3(), handPoint = new THREE.Vector3();
 function nearVendor(c) {
   if (!vendor.visible || vend.state !== 'ready') return false;
   vend.mag.updateWorldMatrix(true, false);
-  grabPoint.set(0, -0.045, 0).applyMatrix4(vend.mag.matrixWorld);
+  grabPoint.set(0, -gun.magLength / 2, 0).applyMatrix4(vend.mag.matrixWorld);
   c.updateMatrixWorld(true);
   return handPoint.setFromMatrixPosition(c.matrixWorld).distanceTo(grabPoint) < GRAB_R;
 }
@@ -495,6 +496,7 @@ function updateDebris(dt) {
 }
 
 for (const g of Object.values(guns)) {
+  g.onShot = () => fireShot(gunController());
   g.onEject = (pos, vel, live, quat) => {
     const round = g.newCartridge(live);
     round.quaternion.copy(quat);
@@ -509,7 +511,7 @@ for (const g of Object.values(guns)) {
 
 // ============================================================ трассеры и следы пуль
 const tracerGeo = new THREE.CylinderGeometry(0.004, 0.004, 1, 5).rotateX(-Math.PI / 2).translate(0, 0, -0.5);
-const tracers = Array.from({ length: 4 }, () => {
+const tracers = Array.from({ length: 16 }, () => {
   const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: 0xffe7b0, transparent: true, opacity: 0.7, depthWrite: false }));
   m.visible = false; m.userData.t = 0; scene.add(m);
   return m;
@@ -591,6 +593,7 @@ function setGun(id) {
   gun = guns[id];
   gun.reset();
   write(GUN_KEY, id);
+  layout();
   loadVendor(true);
   menuPanel.redraw();
 }
@@ -612,36 +615,27 @@ const menuPanel = new Panel(2.4, 1.5, 512, (c, P) => {
   c.restore();
   c.fillStyle = INK; c.fillRect(70, 148, W - 158, 5);
 
-  const rows = [
-    ['good', 'Мишень', '100 очков, яблочко и скорость — бонус'],
-    ['gold', 'Золото', 'маленькая и быстрая: +250'],
-    ['bomb', 'Бомба', 'не стрелять: −150'],
-  ];
-  rows.forEach(([kind, a, b], i) => {
-    const y = 195 + i * 52;
-    drawDiscIcon(c, 100, y, 22, kind);
-    txt(c, a, 145, y, 32, INK, 'left', '900');
-    c.font = `900 32px ${FONT}`;
-    txt(c, b, 145 + c.measureText(a).width + 18, y, 28, INK, 'left', '400');
+  [['good', 'стреляй', 72], ['gold', '+250', 420], ['bomb', 'не стрелять', 720]].forEach(([kind, text, x]) => {
+    drawDiscIcon(c, x + 22, 182, 22, kind);
+    txt(c, text, x + 58, 182, 28, INK, 'left', '700');
   });
   const k = buttonLetters();
-  txt(c, `Курок — огонь · ${k.rack} — затвор · ${k.drop} — сбросить магазин`, 72, 358, 27, INK, 'left', '700');
-  txt(c, 'Свободной рукой: магазин из автомата — в рукоять; затвор — схвати и оттяни назад.', 72, 396, 24, MUTED, 'left', '500');
+  txt(c, `Курок — огонь · ${k.rack} — затвор · ${k.drop} — магазин / барабан · стик — режим огня`, 72, 232, 25, INK, 'left', '700');
+  txt(c, 'Свободная рука: магазин из автомата, затвор на себя, держи оружие двумя руками — меньше отдача.', 72, 268, 22, MUTED, 'left', '500');
 
-  const row = (y, label, items) => {
-    txt(c, label, 72, y + 31, 32, INK, 'left', '900');
-    items.forEach(([id, text, selected, onClick], i) => addButton(c, P, { id, x: 390 + i * 380, y, w: 350, h: 62, label: text, font: 32, toggle: true, selected, onClick }));
-  };
-  row(430, 'Пистолет в руке:', [
-    ['handL', 'ЛЕВОЙ', dominant === 'left', () => setDominant('left')],
-    ['handR', 'ПРАВОЙ', dominant === 'right', () => setDominant('right')],
-  ]);
-  row(515, 'Оружие:', Object.values(GUNS).map((g) => [g.id, `${g.name} · ${g.capacity}`, gunId === g.id, () => setGun(g.id)]));
+  txt(c, 'Рука:', 72, 325, 30, INK, 'left', '900');
+  [['handL', 'ЛЕВАЯ', 'left'], ['handR', 'ПРАВАЯ', 'right']].forEach(([id, text, hand], i) => {
+    addButton(c, P, { id, x: 390 + i * 380, y: 298, w: 350, h: 54, label: text, font: 30, toggle: true, selected: dominant === hand, onClick: () => setDominant(hand) });
+  });
+  Object.values(GUNS).forEach((g, i) => {
+    const x = 72 + (i % 3) * 364, y = 372 + Math.floor(i / 3) * 70;
+    addButton(c, P, { id: g.id, x, y, w: 340, h: 56, label: `${g.name} · ${g.capacity}`, font: 27, toggle: true, selected: gunId === g.id, onClick: () => setGun(g.id) });
+  });
 
   [['timed', 72], ['endless', 640]].forEach(([m, x]) => {
-    addButton(c, P, { id: m, x, y: 605, w: 500, h: 88, label: MODES[m], font: 40, onClick: () => startRun(m) });
-    const note = m === 'endless' ? ' · патроны не кончаются' : '';
-    txt(c, `Рекорд: ${bestOf(m)}${note}`, x + 250, 724, 26, INK, 'center', '700');
+    addButton(c, P, { id: m, x, y: 540, w: 500, h: 100, label: MODES[m], font: 40, onClick: () => startRun(m) });
+    const note = m === 'endless' ? ' · без жизней и таймера' : '';
+    txt(c, `Рекорд: ${bestOf(m)}${note}`, x + 250, 690, 26, INK, 'center', '700');
   });
 });
 
@@ -665,9 +659,10 @@ const resultPanel = new Panel(2.4, 1.5, 512, (c, P) => {
   txt(c, `Рекорд: ${bestOf(mode)}`, 74, 500, 28, MUTED, 'left', '500');
 
   const hit = stats.hits + stats.golds;
+  const onTarget = stats.onTarget;
   const rows = [
     ['Попаданий', `${hit}`],
-    ['Точность', stats.shots ? `${Math.round((hit / stats.shots) * 100)} %` : '—'],
+    ['Точность', stats.shots ? `${Math.round((onTarget / stats.shots) * 100)} %` : '—'],
     ['В яблочко', `${stats.bulls}`],
     ['Выстрелов', `${stats.shots}`],
     ['Средняя реакция', stats.rtN ? `${Math.round((stats.rtSum / stats.rtN) * 1000)} мс` : '—'],
@@ -687,7 +682,13 @@ const resultPanel = new Panel(2.4, 1.5, 512, (c, P) => {
 
 function reloadHint() {
   const k = buttonLetters();
-  if (gun.mag === null) return heldBy ? 'ОТПУСТИ МАГАЗИН У РУКОЯТИ' : 'ВОЗЬМИ МАГАЗИН ИЗ АВТОМАТА';
+  if (gun.revolver) {
+    const empty = gun.chambers.every((c) => c === null);
+    if (gun.open && empty) return heldBy ? 'ПОДНЕСИ СПИДЛОАДЕР К БАРАБАНУ' : 'ВОЗЬМИ СПИДЛОАДЕР ИЗ АВТОМАТА';
+    if (gun.open) return `ЗАКРОЙ БАРАБАН: ${k.drop}`;
+    return gun.loaded === 0 ? `ПУСТО — ОТКРОЙ БАРАБАН: ${k.drop}` : '';
+  }
+  if (gun.mag === null) return heldBy ? 'ВСТАВЬ МАГАЗИН' : 'ВОЗЬМИ МАГАЗИН ИЗ АВТОМАТА';
   if (gun.total === 0) return `ПУСТО — СБРОСЬ МАГАЗИН: ${k.drop}`;
   if (gun.chamber === 0 && !gun.queue.length) return `ПЕРЕДЁРНИ ЗАТВОР РУКОЙ ИЛИ ${k.rack}`;
   return '';
@@ -712,7 +713,7 @@ const hudPanel = new Panel(2.4, 0.62, 512, (c, P) => {
   const m = multOf(game.combo);
   head(2, 'СЕРИЯ');
   txt(c, game.combo > 0 ? `${game.combo} ×${m % 1 ? m.toFixed(1) : m}` : '—', col(2), 122, 56, game.combo >= 5 ? RED : INK, 'center', '900');
-  head(3, 'ПАТРОНЫ');
+  head(3, gun.spec.modes ? (gun.mode === 'auto' ? 'ПАТРОНЫ · АВТО' : 'ПАТРОНЫ · ОДИН.') : 'ПАТРОНЫ');
   txt(c, gun.ammoText, col(3), 122, 70, gun.total <= 2 ? RED : INK, 'center', '900');
 
   const hint = reloadHint();
@@ -790,7 +791,7 @@ const controllers = [0, 1].map((i) => {
     if (e.data && (e.data.handedness === 'left' || e.data.handedness === 'right')) u.hand = e.data.handedness;
   });
   c.addEventListener('disconnected', () => {
-    if ((heldBy && heldBy.c === c) || (slideBy && slideBy.c === c)) dropHeld();
+    if ((heldBy && heldBy.c === c) || (slideBy && slideBy.c === c) || (supportBy && supportBy.c === c)) dropHeld();
     u.connected = false; u.input = null; c.visible = false; u.reticle.visible = false;
   });
   c.addEventListener('selectstart', () => onPress(c, 'select'));
@@ -814,26 +815,27 @@ function onPress(c, input) {
   if (isGunHand(c)) {
     if (input !== 'select') return;
     if (state === 'playing') {
-      const result = gun.pullTrigger(true);
-      if (result === 'shot') fireShot(c);
-      else if (result === 'dry') haptic(c, 0.2, 20);
+      if (gun.pullTrigger(true) === 'dry') haptic(c, 0.2, 20);
     } else gun.triggerTarget = 1;
-  } else if (!tryGrab(c, input)) tryGrabSlide(c, input);
+  } else if (!tryGrab(c, input)) {
+    if (!(slideIsCloser(c) && tryGrabSlide(c, input))) trySupport(c, input);
+  }
 }
 
 function onRelease(c, input) {
   if (isGunHand(c)) { if (input === 'select') gun.pullTrigger(false); return; }
   if (heldBy && heldBy.c === c && heldBy.input === input) releaseHeld();
   if (slideBy && slideBy.c === c && slideBy.input === input) releaseSlideHand();
+  if (supportBy && supportBy.c === c && supportBy.input === input) supportBy = null;
 }
 
 function tryGrab(c, input) {
-  if (!handling() || heldBy || slideBy || !nearVendor(c)) return false;
+  if (!handling() || heldBy || slideBy || supportBy || !nearVendor(c)) return false;
   const mesh = vend.mag;
   vendor.remove(mesh);
   vend.mag = null;
   vend.state = 'wait'; vend.t = 0.6;
-  mesh.position.set(0, 0.03, -0.03);
+  mesh.position.set(0, 0.02, -0.03);
   mesh.rotation.set(gun.magTilt, 0, 0);
   c.add(mesh);
   heldBy = { c, mesh, input };
@@ -849,16 +851,19 @@ function releaseHeld() {
   gun.root.updateWorldMatrix(true, true);
   mesh.getWorldPosition(magPos);
   const close = gunController() && magPos.distanceTo(gun.wellWorld(wellPos)) <= INSERT_R;
-  if (close && handling()) insertHeld();
+  if (close && handling() && canTake()) insertHeld();
   else dropHeld();
 }
+
+/** Магазинное оружие само выбросит старый; револьверу нужен открытый пустой барабан. */
+const canTake = () => !gun.revolver || gun.canInsert();
 
 /** Вставляет магазин из руки; прежний магазин, если он ещё в рукояти, выпадает. */
 function insertHeld() {
   const { c, mesh } = heldBy;
   c.remove(mesh);
   heldBy = null;
-  gun.releaseMag();
+  if (!gun.revolver) gun.releaseMag();
   gun.insertMag(gun.spec.capacity);
   stats.reloads++;
   haptic(c, 0.6, 60);
@@ -880,7 +885,7 @@ function nearSlide(c) {
 }
 
 function tryGrabSlide(c, input) {
-  if (!handling() || heldBy || slideBy || !nearSlide(c) || !gun.grabSlide()) return false;
+  if (!handling() || heldBy || slideBy || supportBy || !nearSlide(c) || !gun.grabSlide()) return false;
   slideBy = { c, input, startZ: handInGun(c).z };
   haptic(c, 0.35, 30);
   return true;
@@ -891,7 +896,51 @@ function releaseSlideHand() {
   gun.releaseSlide();
 }
 
+// ---------- вторая рука на оружии: меньше отдача, длинным стволом ещё и целятся ----------
+let supportBy = null; // { c, input }
+
+/** Куда кладётся вторая рука: цевьё у длинного оружия, низ рукояти у пистолета. */
+const supportPoint = new THREE.Vector3();
+function supportAt() {
+  if (gun.spec.long) return supportPoint.copy(gun.fore);
+  return supportPoint.copy(gun.gripPoint).y -= 0.04, supportPoint;
+}
+
+function nearSupport(c) {
+  if (!gunController()) return false;
+  return handInGun(c).distanceTo(supportAt()) < (gun.spec.long ? SUPPORT_R * 1.3 : SUPPORT_R * 0.8);
+}
+
+function slideIsCloser(c) {
+  if (gun.revolver || !gunController()) return false;
+  const hand = handInGun(c);
+  return hand.distanceTo(gun.slideGrip.position) < hand.distanceTo(supportAt());
+}
+
+function trySupport(c, input) {
+  if (!handling() || heldBy || slideBy || supportBy || !nearSupport(c)) return false;
+  supportBy = { c, input };
+  haptic(c, 0.4, 35);
+  return true;
+}
+
+const handLocal = new THREE.Vector3(), foreDir = new THREE.Vector3();
+/** Разворачивает длинное оружие так, чтобы цевьё смотрело на вторую руку. */
+function aimWithSupport(gc) {
+  gun.support = !!supportBy && !!gc;
+  gun.root.quaternion.identity();
+  if (!gun.support || !gun.spec.long) return;
+  supportBy.c.updateMatrixWorld(true);
+  gc.updateMatrixWorld(true);
+  gc.worldToLocal(handLocal.setFromMatrixPosition(supportBy.c.matrixWorld));
+  if (handLocal.length() > 0.9) { supportBy = null; gun.support = false; return; } // руку увели
+  foreDir.copy(gun.fore).normalize();
+  handLocal.normalize();
+  if (foreDir.angleTo(handLocal) < 1.2) gun.root.quaternion.setFromUnitVectors(foreDir, handLocal);
+}
+
 function dropHeld() {
+  supportBy = null;
   if (slideBy) releaseSlideHand();
   if (!heldBy) return;
   const { c, mesh } = heldBy;
@@ -941,6 +990,21 @@ function debugPose(c) {
   c.matrixWorldNeedsUpdate = true;
 }
 
+function toggleMode() {
+  const m = gun.toggleMode();
+  if (m) popup(new THREE.Vector3(0, eyeY - 0.3, -1.6), m === 'auto' ? 'АВТО' : 'ОДИНОЧНЫЙ', MUSTARD, 0.1);
+}
+
+/** Заряженный барабан револьвера захлопывается резким движением кисти. */
+const lastAim = new THREE.Quaternion(), nowAim = new THREE.Quaternion();
+function flickClose(gc, dt) {
+  if (!gc) return;
+  gc.getWorldQuaternion(nowAim);
+  const speed = dt > 0 ? lastAim.angleTo(nowAim) / dt : 0;
+  lastAim.copy(nowAim);
+  if (gun.revolver && gun.open && gun.loaded === 6 && speed > 7 && speed < 60) gun.toggleCylinder();
+}
+
 function updateHands(dt) {
   const presenting = renderer.xr.isPresenting;
   const menu = !!activePanel();
@@ -958,7 +1022,7 @@ function updateHands(dt) {
     // A/X — затвор, B/Y — сброс магазина (нажатие, а не удержание)
     const pad = u.input && u.input.gamepad;
     if (gunHand && pad) {
-      [[4, () => gun.rack()], [5, () => gun.releaseMag()]].forEach(([i, action]) => {
+      [[4, () => gun.rack()], [5, () => gun.releaseMag()], [3, () => toggleMode()]].forEach(([i, action]) => {
         const down = !!(pad.buttons[i] && pad.buttons[i].pressed);
         if (down && !u.prev[i] && handling()) { action(); haptic(c, 0.35, 30); }
         u.prev[i] = down;
@@ -969,6 +1033,8 @@ function updateHands(dt) {
   const gc = gunController();
   if (gc) { if (gun.root.parent !== gc) gc.add(gun.root); gun.setHand(dominant); }
   else gun.root.removeFromParent();
+  aimWithSupport(gc);
+  flickClose(gc, dt);
   if (slideBy && gc && gun.pullSlide(handInGun(slideBy.c).z - slideBy.startZ)) {
     haptic(slideBy.c, 0.8, 50);
     haptic(gc, 0.4, 40);
@@ -976,18 +1042,18 @@ function updateHands(dt) {
   gun.update(dt);
 
   // магазин у самой рукояти входит сам — кнопку отпускать не обязательно
-  if (heldBy && gc && handling()) {
+  if (heldBy && gc && handling() && canTake()) {
     heldBy.c.updateMatrixWorld(true);
     gun.root.updateWorldMatrix(true, true);
     if (heldBy.mesh.getWorldPosition(magPos).distanceTo(gun.wellWorld(wellPos)) <= AUTO_INSERT_R) insertHeld();
   }
 
   const free = controllers.find((c) => c.userData.connected && !isGunHand(c));
-  const ready = free && !heldBy && !slideBy && handling();
+  const ready = free && !heldBy && !slideBy && !supportBy && handling();
   const onVendor = ready && nearVendor(free);
   vendRing.material.color.setHex(onVendor ? 0xe8a920 : 0x231f20);
   // кольцо свободной руки белеет, когда можно взяться за затвор
-  skinMat.color.setHex(ready && !onVendor && nearSlide(free) ? 0xffffff : 0xe8a920);
+  skinMat.color.setHex(ready && !onVendor && (nearSlide(free) || nearSupport(free)) ? 0xffffff : 0xe8a920);
 }
 
 // ============================================================ стрельба и очки
@@ -1005,40 +1071,49 @@ function fireShot(c) {
   stats.shots++;
   haptic(c, 1, 90);
   gun.root.updateWorldMatrix(true, true);
-  tmpM.identity().extractRotation(c.matrixWorld);
   gun.muzzle.getWorldPosition(shotRay.origin);
-  shotRay.direction.set(0, 0, -1).applyMatrix4(tmpM).normalize();
+  tmpM.identity().extractRotation(gun.muzzle.matrixWorld);
+  const aim = new THREE.Vector3(0, 0, -1).applyMatrix4(tmpM).normalize();
   const from = shotRay.origin.clone();
 
-  let best = null, bestAlong = Infinity, bestOff = 0;
-  for (const t of targets) {
-    if (t.fall >= 0) continue;
-    const along = tmpV.copy(t.worldPos).sub(from).dot(shotRay.direction);
-    if (along <= 0 || along >= bestAlong) continue;
-    const off = shotRay.distanceToPoint(t.worldPos) / t.radius;
-    if (off <= 1.08) { best = t; bestAlong = along; bestOff = off; }
-  }
+  const pellets = gun.spec.pellets || 1;
+  const spread = THREE.MathUtils.degToRad(gun.spec.spread || 0);
+  const struck = new Map(); // мишень -> самое точное попадание
+  let stop = false, wall = null;
+  for (let p = 0; p < pellets; p++) {
+    shotRay.direction.copy(aim);
+    if (spread) shotRay.direction.add(tmpV2.randomDirection().multiplyScalar(Math.random() * spread)).normalize();
 
-  if (mode === 'endless') {
-    stopSign.userData.disc.getWorldPosition(stopPos);
-    if (shotRay.distanceToPoint(stopPos) <= STOP_R && stopPos.distanceTo(from) < bestAlong) {
-      stats.shots--;
-      tracer(from, stopPos);
-      endRun('stop');
-      return;
+    let best = null, bestAlong = Infinity, bestOff = 0;
+    for (const t of targets) {
+      if (t.fall >= 0) continue;
+      const along = tmpV.copy(t.worldPos).sub(from).dot(shotRay.direction);
+      if (along <= 0 || along >= bestAlong) continue;
+      const off = shotRay.distanceToPoint(t.worldPos) / t.radius;
+      if (off <= 1.08) { best = t; bestAlong = along; bestOff = off; }
+    }
+    if (mode === 'endless') {
+      stopSign.userData.disc.getWorldPosition(stopPos);
+      if (shotRay.distanceToPoint(stopPos) <= STOP_R && stopPos.distanceTo(from) < bestAlong) { stop = true; tracer(from, stopPos); break; }
+    }
+    if (best) {
+      tracer(from, shotRay.at(bestAlong, new THREE.Vector3()));
+      if (!struck.has(best) || bestOff < struck.get(best)) struck.set(best, bestOff);
+    } else {
+      const point = hitRoom(shotRay);
+      tracer(from, point);
+      if (!wall) { wall = point; burst(point, 0x8a8070, 6, 0.9); }
     }
   }
+  if (stop) { stats.shots--; endRun('stop'); return; }
 
-  if (!best) {
-    const point = hitRoom(shotRay);
-    tracer(from, point);
-    burst(point, 0x8a8070, 6, 0.9);
-    sfx.miss(clamp(shotRay.direction.x * 2, -1, 1));
-    penalty(10, content.worldToLocal(point.clone().lerp(from, 0.06)));
+  if (!struck.size) {
+    sfx.miss(clamp(aim.x * 2, -1, 1));
+    penalty(10, content.worldToLocal(wall.clone().lerp(from, 0.06)));
     return;
   }
-  tracer(from, shotRay.at(bestAlong, new THREE.Vector3()));
-  hitTarget(best, bestOff, c);
+  if ([...struck.keys()].some((t) => t.type !== 'bomb')) stats.onTarget++;
+  for (const [t, off] of struck) hitTarget(t, off, c);
 }
 
 function hitTarget(t, off, c) {
@@ -1105,8 +1180,6 @@ function resetRun() {
   clearDebris();
   clearDecals();
   gun.reset();
-  gun.infinite = mode === 'endless'; // в бесконечном режиме патроны не кончаются
-  vendor.visible = !gun.infinite;
   loadVendor(true);
 }
 
@@ -1132,7 +1205,6 @@ function showMenu() {
   dropHeld();
   clearTargets(false);
   gun.reset();
-  gun.infinite = false;
   recenter();
   menuPanel.redraw();
   menuPanel.mesh.visible = true;
@@ -1341,6 +1413,7 @@ if (DEBUG) {
     else if (e.code === 'KeyF') gun.rack();
     else if (e.code === 'KeyB') gun.releaseMag();
     else if (e.code === 'KeyE') debugReload();
+    else if (e.code === 'KeyV') toggleMode();
   });
   document.body.classList.add('debug');
 }
@@ -1407,7 +1480,7 @@ if (DEBUG) {
     get gun() { return gun; },
     get held() { return heldBy; },
     stats, game, targets, camera, controllers, content, renderer, scene, vend, stopSign, mouse, debugAim,
-    setDominant, setGun, startRun, showMenu, spawnTarget, step, debugReload, onPress, onRelease,
+    guns, setDominant, setGun, startRun, showMenu, spawnTarget, step, debugReload, onPress, onRelease,
     /** Прицелиться в точку мира и нажать на спуск. */
     shootAt(p) {
       const c = controllers.find(isGunHand);
